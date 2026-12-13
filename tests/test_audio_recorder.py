@@ -1,0 +1,273 @@
+from pathlib import Path
+import time
+import numpy as np
+
+from backend.audio_endpoints import InfoPerangkatAudio
+from backend.audio_recorder import (
+    PerekamAudio,
+    SAMPLE_RATE_TARGET,
+    encodePcmKeMp3,
+    gabungSinyalLoopback,
+    hitungRms,
+    resampleKe16kMono,
+)
+
+
+def _buatNadaSine(frekuensi: float = 440.0, durasiDetik: float = 2.0, rate: int = 48000, channels: int = 2) -> bytes:
+    t = np.linspace(0.0, durasiDetik, int(rate * durasiDetik), endpoint=False)
+    sinyal = (0.35 * np.sin(2.0 * np.pi * frekuensi * t) * 32767.0).astype(np.int16)
+    if channels > 1:
+        sinyal = np.repeat(sinyal[:, None], channels, axis=1).reshape(-1)
+    return sinyal.tobytes()
+
+
+def test_hitung_rms_resample_dan_gabung_tws():
+    hening = np.zeros(1600, dtype=np.float32)
+    assert hitungRms(hening) == 0.0
+
+    pcmBytes = _buatNadaSine(440.0, 1.0, 48000, 2)
+    resampled = resampleKe16kMono(pcmBytes, 48000, 2)
+    assert 15900 <= resampled.size <= 16100
+    assert hitungRms(resampled) > 0.1
+
+    # kasus TWS: speaker eConsole hening, TWS eCommunications bersuara
+    gabung = gabungSinyalLoopback([np.zeros(16000, dtype=np.float32), resampled], ambangHening=0.0025)
+    assert hitungRms(gabung) > 0.1
+
+
+def test_encode_pcm_ke_mp3_nyata(tmp_path: Path):
+    pcm = resampleKe16kMono(_buatNadaSine(520.0, 2.0, 16000, 1), 16000, 1)
+    targetMp3 = tmp_path / "uji.mp3"
+    hasil = encodePcmKeMp3(pcm, targetMp3)
+    assert hasil.exists()
+    assert hasil.stat().st_size > 1000
+
+
+class _MockStream:
+    def __init__(self, index: int, callback, aktif: bool = True):
+        self.index = index
+        self.callback = callback
+        self._aktif = aktif
+        self.ditutup = False
+
+    def start_stream(self):
+        pass
+
+    def stop_stream(self):
+        self._aktif = False
+
+    def close(self):
+        self.ditutup = True
+
+    def is_active(self):
+        return self._aktif
+
+
+class _MockPyAudio:
+    def __init__(self):
+        self.streamsByIndex: dict[int, list[_MockStream]] = {}
+        self.terminated = False
+
+    def open(self, format, channels, rate, input, input_device_index, frames_per_buffer, stream_callback):
+        st = _MockStream(input_device_index, stream_callback)
+        self.streamsByIndex.setdefault(input_device_index, []).append(st)
+        return st
+
+    def terminate(self):
+        self.terminated = True
+
+
+def test_perekam_chunk_overlap_mic_gating_dan_rebind(tmp_path: Path):
+    mockPa = _MockPyAudio()
+    stateEndpoint = {
+        "consoleOutput": "Speaker Laptop",
+        "communicationsOutput": "Speaker Laptop",
+        "communicationsInput": "Mic Laptop",
+        "consoleInput": "Mic Laptop",
+    }
+
+    def mockEnumerator(_pa):
+        return {
+            "endpoints": dict(stateEndpoint),
+            "loopback": [
+                InfoPerangkatAudio(index=1, nama="Speaker Laptop [Loopback]", channels=2, sampleRate=48000, adalahLoopback=True),
+                InfoPerangkatAudio(index=2, nama="TWS Hands-Free [Loopback]", channels=1, sampleRate=16000, adalahLoopback=True),
+            ],
+            "mic": [
+                InfoPerangkatAudio(index=10, nama="Mic Laptop", channels=1, sampleRate=16000, adalahLoopback=False),
+            ],
+        }
+
+    chunksMasuk: list[dict] = []
+    statusMasuk: list[dict] = []
+
+    perekam = PerekamAudio(
+        pyaudioFactory=lambda: mockPa,
+        endpointResolver=lambda: dict(stateEndpoint),
+        deviceEnumerator=mockEnumerator,
+        durasiChunkDetik=1.2,
+        overlapDetik=0.3,
+        ambangHening=0.0025,
+    )
+
+    perekam.mulai(
+        sessionId="sesi-audio",
+        folderAudio=tmp_path / "audio",
+        preferensiOutput="auto",
+        preferensiMic="auto",
+        modeMic="auto_gmeet",
+        onChunkReady=chunksMasuk.append,
+        onStatusAudio=statusMasuk.append,
+    )
+
+    try:
+        # mic masih muted di GMeet -> frame mic harus dibuang (0% echo)
+        nadaLoop = _buatNadaSine(440.0, 0.7, 48000, 2)
+        nadaMic = _buatNadaSine(880.0, 0.7, 16000, 1)
+        mockPa.streamsByIndex[1][0].callback(nadaLoop, 0, None, 0)
+        mockPa.streamsByIndex[10][0].callback(nadaMic, 0, None, 0)
+        time.sleep(1.5)
+
+        assert any(c["sumberAudio"] == "loopback" and c["status"] == "pending" for c in chunksMasuk)
+        assert not any(c["sumberAudio"] == "mic" for c in chunksMasuk)
+
+        # sekarang unmute di GMeet dan ganti output ke TWS Hands-Free di tengah meeting
+        perekam.aturStatusMicGmeet(False)
+        stateEndpoint["communicationsOutput"] = "TWS Hands-Free"
+        time.sleep(2.2)
+
+        assert 2 in mockPa.streamsByIndex
+        mockPa.streamsByIndex[2][-1].callback(_buatNadaSine(500.0, 0.8, 16000, 1), 0, None, 0)
+        mockPa.streamsByIndex[10][-1].callback(_buatNadaSine(900.0, 0.8, 16000, 1), 0, None, 0)
+        time.sleep(1.5)
+    finally:
+        perekam.hentikan()
+
+    assert any(c["sumberAudio"] == "mic" and c["status"] == "pending" for c in chunksMasuk)
+    loopChunks = [c for c in chunksMasuk if c["sumberAudio"] == "loopback" and c["status"] == "pending"]
+    assert len(loopChunks) >= 2
+    assert all(Path(c["pathFile"]).exists() for c in loopChunks)
+
+
+def test_overlap_kosong_direset_meter_turun_dan_reinit_pyaudio(tmp_path: Path, monkeypatch):
+    paList: list[_MockPyAudio] = []
+
+    def buatPa():
+        pa = _MockPyAudio()
+        paList.append(pa)
+        return pa
+
+    stateEndpoint = {
+        "consoleOutput": "Speaker Laptop",
+        "communicationsOutput": "Speaker Laptop",
+        "communicationsInput": "Mic Laptop",
+        "consoleInput": "Mic Laptop",
+    }
+
+    def mockEnumerator(_pa):
+        return {
+            "endpoints": dict(stateEndpoint),
+            "loopback": [
+                InfoPerangkatAudio(index=1, nama="Speaker Laptop [Loopback]", channels=2, sampleRate=48000, adalahLoopback=True),
+                InfoPerangkatAudio(index=2, nama="TWS Baru [Loopback]", channels=1, sampleRate=16000, adalahLoopback=True),
+            ],
+            "mic": [],
+        }
+
+    perekam = PerekamAudio(
+        pyaudioFactory=buatPa,
+        endpointResolver=lambda: dict(stateEndpoint),
+        deviceEnumerator=mockEnumerator,
+        durasiChunkDetik=1.0,
+        overlapDetik=0.3,
+    )
+    # pastikan overlap lama dibersihkan saat interval kosong atau hening
+    perekam._overlapMic = np.ones(1600, dtype=np.float32) * 0.5
+    perekam._akumulasiMic = []
+    perekam._flushSumber("mic", 50000)
+    assert perekam._overlapMic.size == 0
+
+    perekam._folderAudio = tmp_path / "audio_flush"
+    perekam._overlapLoopback = np.ones(1600, dtype=np.float32) * 0.0001
+    perekam._akumulasiLoopback = [np.zeros(4000, dtype=np.float32)]
+    perekam._flushSumber("loopback", 60000)
+    assert perekam._overlapLoopback.size == 0
+
+    # pastikan meter audio kembali ke 0 bila tidak ada frame baru > 1.2 detik
+    perekam.mulai("sesi-meter", tmp_path / "audio2", modeMic="off")
+    try:
+        stAktif = perekam._loopbackStreams[0]
+        stAktif.tambahFrame(_buatNadaSine(440.0, 0.2, 48000, 2))
+        assert stAktif.ambilLevelTerkini() > 0.0
+        stAktif.terakhirFrameTime = time.monotonic() - 2.0
+        assert stAktif.ambilLevelTerkini() == 0.0
+
+        # saat perangkat berubah, PyAudio lama diterminate dan dibuat baru
+        stateEndpoint["communicationsOutput"] = "TWS Baru"
+        perekam._periksaPerubahanPerangkat()
+        assert len(paList) >= 2
+        assert paList[0].terminated is True
+    finally:
+        perekam.hentikan()
+
+    # pastikan error encode di _loopRekam tidak menghentikan thread
+    monkeypatch.setattr("backend.audio_recorder.encodePcmKeMp3", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("ffmpeg gagal")))
+    perekam2 = PerekamAudio(
+        pyaudioFactory=buatPa,
+        endpointResolver=lambda: dict(stateEndpoint),
+        deviceEnumerator=mockEnumerator,
+        durasiChunkDetik=0.3,
+        overlapDetik=0.1,
+    )
+    perekam2.mulai("sesi-err", tmp_path / "audio3", modeMic="off")
+    try:
+        paList[-1].streamsByIndex[1][0].callback(_buatNadaSine(440.0, 0.4, 48000, 2), 0, None, 0)
+        time.sleep(0.7)
+        assert perekam2._thread is not None and perekam2._thread.is_alive()
+    finally:
+        perekam2.hentikan()
+
+
+def test_hentikan_tetap_tutup_stream_walau_encode_akhir_gagal(tmp_path: Path, monkeypatch):
+    paTerbaru: list[_MockPyAudio] = []
+
+    def buatPa():
+        pa = _MockPyAudio()
+        paTerbaru.append(pa)
+        return pa
+
+    stateEndpoint = {
+        "consoleOutput": "Speaker Laptop",
+        "communicationsOutput": "Speaker Laptop",
+        "communicationsInput": None,
+        "consoleInput": None,
+    }
+
+    def mockEnumerator(_pa):
+        return {
+            "endpoints": dict(stateEndpoint),
+            "loopback": [
+                InfoPerangkatAudio(index=1, nama="Speaker Laptop [Loopback]", channels=2, sampleRate=48000, adalahLoopback=True),
+            ],
+            "mic": [],
+        }
+
+    perekam = PerekamAudio(
+        pyaudioFactory=buatPa,
+        endpointResolver=lambda: dict(stateEndpoint),
+        deviceEnumerator=mockEnumerator,
+        durasiChunkDetik=60.0,
+        overlapDetik=0.2,
+    )
+    perekam.mulai("sesi-stop-err", tmp_path / "audio_stop_err", modeMic="off")
+    paTerbaru[0].streamsByIndex[1][0].callback(_buatNadaSine(440.0, 2.0, 48000, 2), 0, None, 0)
+    monkeypatch.setattr(
+        "backend.audio_recorder.encodePcmKeMp3",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("ffmpeg putus saat stop")),
+    )
+
+    perekam.hentikan()
+    assert paTerbaru[0].terminated is True
+    assert paTerbaru[0].streamsByIndex[1][0].ditutup is True
+    assert perekam._pyaudio is None
+    assert perekam._loopbackStreams == []

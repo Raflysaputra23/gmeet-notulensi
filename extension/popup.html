@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <title>Notulen GMeet</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 300px;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background-color: #F7F5F0;
+      color: #1C1917;
+      font-size: 14px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 16px;
+    }
+    .kartu {
+      background: #FFFFFF;
+      border: 1px solid #E2DDD3;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .status {
+      font-weight: 700;
+      color: #0F766E;
+      margin-bottom: 4px;
+    }
+    .status.rekam {
+      color: #B91C1C;
+    }
+    .status.error {
+      color: #B91C1C;
+    }
+    .sekunder {
+      color: #57534E;
+      font-size: 12.5px;
+      margin: 0;
+    }
+    label.opsi {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .btn {
+      width: 100%;
+      min-height: 40px;
+      border: none;
+      border-radius: 8px;
+      background-color: #0F766E;
+      color: #FFFFFF;
+      font-weight: 600;
+      font-size: 13.5px;
+      cursor: pointer;
+    }
+    .btn:hover {
+      background-color: #115E59;
+    }
+  </style>
+</head>
+<body>
+  <h1>Notulen GMeet</h1>
+  <div class="kartu">
+    <div id="teksStatus" class="status">Memeriksa layanan...</div>
+    <p id="teksDetail" class="sekunder">Menghubungkan ke 127.0.0.1:8765</p>
+  </div>
+  <div class="kartu">
+    <label class="opsi">
+      <input type="checkbox" id="chkAutoCC">
+      <span>Auto nyalakan Live Captions (CC) untuk akurasi nama pembicara saat diskusi</span>
+    </label>
+  </div>
+  <button type="button" id="btnBukaDashboard" class="btn">Buka Dashboard Live</button>
+  <script src="popup.js"></script>
+</body>
+</html>

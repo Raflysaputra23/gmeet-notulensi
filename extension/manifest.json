@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Notulen GMeet Sensor",
+  "version": "1.0.0",
+  "description": "Mendeteksi otomatis panggilan Google Meet dan pembicara aktif untuk layanan Notulen GMeet lokal.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://meet.google.com/*",
+    "http://127.0.0.1:8765/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Notulen GMeet Sensor"
+  }
+}
