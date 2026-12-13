@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Callable
 from urllib.parse import urljoin, urlparse
 import httpx
@@ -23,7 +24,7 @@ def _validasiDocUrl(url: str) -> str:
     bersih = str(url or "").strip()
     if not bersih:
         return ""
-    if not bersih.startswith("https://docs.google.com/"):
+    if not re.fullmatch(r'https://docs\.google\.com/[^\s"\'<>\x00-\x1f\x7f]+', bersih):
         raise ValueError("URL Google Docs dari webhook tidak valid.")
     return bersih
 

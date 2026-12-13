@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 import time
 import numpy as np
 
@@ -10,6 +11,8 @@ from backend.audio_recorder import (
     gabungSinyalLoopback,
     hitungRms,
     resampleKe16kMono,
+    tesAudioSingkat,
+    tesAudioSingkatAman,
 )
 
 
@@ -271,3 +274,158 @@ def test_hentikan_tetap_tutup_stream_walau_encode_akhir_gagal(tmp_path: Path, mo
     assert paTerbaru[0].streamsByIndex[1][0].ditutup is True
     assert perekam._pyaudio is None
     assert perekam._loopbackStreams == []
+
+
+def test_tes_audio_perangkat_tidak_tersambung_gagal_buka_dan_putus_tengah(monkeypatch):
+    import pyaudiowpatch as pyaudio
+
+    daftarFake = {
+        "endpoints": {
+            "consoleOutput": "Speaker Laptop",
+            "communicationsOutput": "Speaker Laptop",
+            "communicationsInput": None,
+            "consoleInput": None,
+        },
+        "loopback": [
+            InfoPerangkatAudio(index=1, nama="Speaker Laptop [Loopback]", channels=2, sampleRate=48000, adalahLoopback=True),
+        ],
+        "mic": [],
+    }
+    monkeypatch.setattr("backend.audio_recorder.daftarPerangkatAudio", lambda _p=None: daftarFake)
+
+    class _MockPaTes:
+        def __init__(self, mode="ok"):
+            self.mode = mode
+            self.terminated = False
+
+        def open(self, format, channels, rate, input, input_device_index, frames_per_buffer, stream_callback):
+            if self.mode == "gagal_open":
+                raise OSError("Device unavailable")
+            aktif = self.mode != "putus_tengah"
+            return _MockStream(input_device_index, stream_callback, aktif=aktif)
+
+        def terminate(self):
+            self.terminated = True
+
+    monkeypatch.setattr(pyaudio, "PyAudio", lambda: _MockPaTes("ok"))
+    hasilHilang = tesAudioSingkat("Bluetooth Speaker (Tidak Ada)", durasiDetik=0.5)
+    assert hasilHilang["ok"] is False
+    assert hasilHilang["perangkatTerputus"] is True
+
+    monkeypatch.setattr(pyaudio, "PyAudio", lambda: _MockPaTes("gagal_open"))
+    hasilGagalBuka = tesAudioSingkat("Speaker Laptop", durasiDetik=0.5)
+    assert hasilGagalBuka["ok"] is False
+    assert hasilGagalBuka["perangkatTerputus"] is True
+
+    monkeypatch.setattr(pyaudio, "PyAudio", lambda: _MockPaTes("putus_tengah"))
+    hasilPutusTengah = tesAudioSingkat("Speaker Laptop", durasiDetik=0.5)
+    assert hasilPutusTengah["ok"] is False
+    assert hasilPutusTengah["perangkatTerputus"] is True
+
+
+def test_tes_audio_singkat_aman_subprocess_crash_timeout_dan_nyata(monkeypatch):
+    def mockCrash(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], -1073741819, stdout="", stderr="Native PortAudio crash")
+
+    monkeypatch.setattr("backend.audio_recorder.subprocess.run", mockCrash)
+    hasilCrash = tesAudioSingkatAman("Bluetooth Speaker", durasiDetik=1.0)
+    assert hasilCrash["ok"] is False
+    assert hasilCrash["perangkatTerputus"] is True
+    assert "layanan tetap aman" in hasilCrash["pesan"].lower()
+
+    def mockTimeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=args[0], timeout=5.0)
+
+    monkeypatch.setattr("backend.audio_recorder.subprocess.run", mockTimeout)
+    hasilTimeout = tesAudioSingkatAman("Bluetooth Speaker", durasiDetik=1.0)
+    assert hasilTimeout["ok"] is False
+    assert hasilTimeout["perangkatTerputus"] is True
+    assert "batas waktu" in hasilTimeout["pesan"].lower()
+
+    monkeypatch.undo()
+    hasilNyata = tesAudioSingkatAman("Bluetooth Tidak Tersambung Uji", durasiDetik=0.5)
+    assert hasilNyata["ok"] is False
+    assert hasilNyata["perangkatTerputus"] is True
+
+    # BUG-3b: nama perangkat diawali tanda '-' tidak boleh membuat argparse gagal
+    hasilMinus = tesAudioSingkatAman("-PerangkatMinusUji", durasiDetik=0.5)
+    assert hasilMinus["ok"] is False
+    assert hasilMinus["perangkatTerputus"] is True
+    assert "-PerangkatMinusUji" in hasilMinus["pesan"]
+
+
+def test_tes_audio_is_active_error_dan_rebind_mic_putus(tmp_path: Path, monkeypatch):
+    import pyaudiowpatch as pyaudio
+
+    # BUG-3a: is_active() yang melempar exception saat putus harus tetap mengembalikan status terputus
+    class _MockStreamErrorIsActive(_MockStream):
+        def is_active(self):
+            raise OSError("Stream terputus")
+
+    class _MockPaIsActiveErr:
+        def open(self, format, channels, rate, input, input_device_index, frames_per_buffer, stream_callback):
+            return _MockStreamErrorIsActive(input_device_index, stream_callback)
+
+        def terminate(self):
+            pass
+
+    monkeypatch.setattr(
+        "backend.audio_recorder.daftarPerangkatAudio",
+        lambda _p=None: {
+            "endpoints": {"consoleOutput": "Speaker Laptop", "communicationsOutput": "Speaker Laptop"},
+            "loopback": [
+                InfoPerangkatAudio(index=1, nama="Speaker Laptop [Loopback]", channels=2, sampleRate=48000, adalahLoopback=True)
+            ],
+            "mic": [],
+        },
+    )
+    monkeypatch.setattr(pyaudio, "PyAudio", lambda: _MockPaIsActiveErr())
+    hasilErr = tesAudioSingkat("Speaker Laptop", durasiDetik=0.5)
+    assert hasilErr["ok"] is False
+    assert hasilErr["perangkatTerputus"] is True
+    assert "terputus di tengah" in hasilErr["pesan"].lower()
+
+    # BUG-4: mic stream yang mati dengan preferensi manual harus memicu rebind walau loopback masih aktif
+    monkeypatch.undo()
+    paList: list[_MockPyAudio] = []
+
+    def buatPa():
+        pa = _MockPyAudio()
+        paList.append(pa)
+        return pa
+
+    endpoints = {
+        "consoleOutput": "Speaker Laptop",
+        "communicationsOutput": "Speaker Laptop",
+        "communicationsInput": "Mic Laptop",
+        "consoleInput": "Mic Laptop",
+    }
+
+    perekam = PerekamAudio(
+        pyaudioFactory=buatPa,
+        endpointResolver=lambda: dict(endpoints),
+        deviceEnumerator=lambda _pa: {
+            "endpoints": dict(endpoints),
+            "loopback": [
+                InfoPerangkatAudio(index=1, nama="Speaker Laptop [Loopback]", channels=2, sampleRate=48000, adalahLoopback=True)
+            ],
+            "mic": [
+                InfoPerangkatAudio(index=10, nama="Mic Laptop", channels=1, sampleRate=16000, adalahLoopback=False)
+            ],
+        },
+    )
+    perekam.mulai(
+        "sesi-mic-rebind",
+        tmp_path / "audio_mic_rebind",
+        preferensiOutput="Speaker Laptop",
+        preferensiMic="Mic Laptop",
+        modeMic="on",
+    )
+    try:
+        assert perekam._micStream is not None
+        perekam._micStream.stream._aktif = False
+        perekam._periksaPerubahanPerangkat()
+        assert len(paList) >= 2
+        assert paList[0].terminated is True
+    finally:
+        perekam.hentikan()

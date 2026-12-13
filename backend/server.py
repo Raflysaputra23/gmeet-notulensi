@@ -12,8 +12,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.ai_clients import KlienAI
-from backend.audio_endpoints import daftarPerangkatAudio
-from backend.audio_recorder import PerekamAudio, tesAudioSingkat
+from backend.audio_endpoints import daftarPerangkatAudioAman
+from backend.audio_recorder import PerekamAudio, tesAudioSingkatAman
 from backend.config import (
     FOLDER_DATA,
     PATH_CONFIG_DEFAULT,
@@ -381,17 +381,29 @@ def buatApp(
 
     @app.get("/api/audio/devices")
     async def apiDaftarPerangkatAudio():
-        data = await asyncio.to_thread(daftarPerangkatAudio)
-        return {
+        data = await asyncio.to_thread(daftarPerangkatAudioAman)
+        hasil: dict[str, Any] = {
             "endpoints": data["endpoints"],
             "loopback": [item.model_dump() for item in data["loopback"]],
             "mic": [item.model_dump() for item in data["mic"]],
         }
+        if data.get("error"):
+            hasil["error"] = str(data["error"])
+        return hasil
 
     @app.post("/api/audio/test")
     async def apiTesAudio(payload: PayloadTesAudio):
+        if manajer.ambilStatusSnapshot().get("status") == "RECORDING":
+            return {
+                "ok": False,
+                "adaSuara": False,
+                "peakLevel": 0.0,
+                "rmsLevel": 0.0,
+                "perangkatDigunakan": [],
+                "pesan": "Tidak dapat menjalankan Tes Audio saat sesi rekaman berlangsung. Hentikan rekaman terlebih dahulu.",
+            }
         return await asyncio.to_thread(
-            tesAudioSingkat, payload.preferensiOutput, 3.0
+            tesAudioSingkatAman, payload.preferensiOutput, 3.0
         )
 
     @app.post("/api/test/groq")

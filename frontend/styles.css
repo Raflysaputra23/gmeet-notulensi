@@ -1028,6 +1028,105 @@ code {
   gap: 8px;
 }
 
+.wadah-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 60;
+  width: min(390px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.toast-item {
+  pointer-events: auto;
+  background-color: var(--bg-kartu);
+  color: var(--teks-utama);
+  border: 1px solid var(--garis-kontrol);
+  border-left: 4px solid var(--aksen);
+  border-radius: var(--radius-kartu);
+  padding: 12px 14px;
+  box-shadow: var(--bayangan-utama);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  animation: toastMasuk 180ms ease-out;
+}
+
+@keyframes toastMasuk {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.toast-sukses {
+  border-left-color: var(--sukses);
+}
+
+.toast-gagal {
+  border-left-color: var(--bahaya-teks);
+}
+
+.toast-peringatan {
+  border-left-color: var(--peringatan);
+}
+
+.toast-ikon {
+  margin-top: 2px;
+  color: var(--aksen);
+  flex-shrink: 0;
+}
+
+.toast-sukses .toast-ikon {
+  color: var(--sukses);
+}
+
+.toast-gagal .toast-ikon {
+  color: var(--bahaya-teks);
+}
+
+.toast-peringatan .toast-ikon {
+  color: var(--peringatan);
+}
+
+.toast-isi {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.toast-judul {
+  font-family: var(--font-judul);
+  font-weight: 700;
+  font-size: 0.94rem;
+  margin: 0 0 2px;
+  overflow-wrap: anywhere;
+}
+
+.toast-pesan {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--teks-sekunder);
+  overflow-wrap: anywhere;
+}
+
+.toast-aksi {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.toast-tutup {
+  flex-shrink: 0;
+}
+
 /* tahap responsif 2: rentang tablet dan jendela split-screen */
 @media (max-width: 1024px) {
   .grid-live {
@@ -1146,6 +1245,13 @@ code {
     justify-content: center;
     text-align: center;
   }
+
+  .wadah-toast {
+    left: 12px;
+    right: 12px;
+    width: auto;
+    bottom: calc(74px + env(safe-area-inset-bottom));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1158,7 +1264,9 @@ code {
   .btn-utama,
   .btn-sekunder,
   .btn-bahaya,
-  .btn-sesi-item {
+  .btn-sesi-item,
+  .toast-item {
     transition: none;
+    animation: none;
   }
 }

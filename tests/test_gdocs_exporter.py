@@ -2,7 +2,7 @@ import json
 import httpx
 import pytest
 
-from backend.gdocs_exporter import PengirimGoogleDocs
+from backend.gdocs_exporter import PengirimGoogleDocs, _validasiDocUrl
 
 
 @pytest.mark.asyncio
@@ -89,3 +89,18 @@ async def test_blokir_ssrf_redirect_asing_dan_javascript_doc_url(configUji):
         resXss = await expXss.tesKoneksiGoogleDocs(buatDokumenTes=True)
         assert resXss["ok"] is False
         assert "tidak valid" in resXss["pesan"]
+
+
+def test_validasi_doc_url_tolak_breakout_dan_spasi():
+    urlSah = "https://docs.google.com/document/d/doc_12345/edit"
+    assert _validasiDocUrl(urlSah) == urlSah
+    assert _validasiDocUrl("") == ""
+
+    for buruk in (
+        'https://docs.google.com/document/d/x" onclick="alert(1)',
+        "https://docs.google.com/document/d/x' onmouseover='alert(1)",
+        "https://docs.google.com/document/d/x <script>",
+        "https://docs.google.com/document/d/x y",
+    ):
+        with pytest.raises(ValueError):
+            _validasiDocUrl(buruk)

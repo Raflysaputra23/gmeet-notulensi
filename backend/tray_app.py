@@ -102,6 +102,23 @@ class AplikasiTray:
                 pass
             time.sleep(1.5)
 
+    def kirimNotifikasi(self, judul: str, pesan: str) -> None:
+        if (
+            not self._berjalan
+            or self._ikon is None
+            or not getattr(self._ikon, "HAS_NOTIFICATION", False)
+        ):
+            return
+        # batasi panjang teks sesuai struktur win32 NOTIFYICONDATAW
+        judulBersih = str(judul or "Notulen GMeet").strip()[:60]
+        pesanBersih = str(pesan or "").strip()[:240]
+        if not pesanBersih:
+            return
+        try:
+            self._ikon.notify(pesanBersih, judulBersih)
+        except Exception:
+            pass
+
     def jalankan(self) -> None:
         self._berjalan = True
         self._ikon = pystray.Icon(
@@ -110,9 +127,11 @@ class AplikasiTray:
             "Notulen GMeet (IDLE)",
             menu=self._buatMenu(),
         )
+        self._manajer.pasangNotifikasiDesktop(self.kirimNotifikasi)
         t = threading.Thread(target=self._loopPemantauStatus, daemon=True)
         t.start()
         try:
             self._ikon.run()
         finally:
             self._berjalan = False
+            self._manajer.lepasNotifikasiDesktop(self.kirimNotifikasi)

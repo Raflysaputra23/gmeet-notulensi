@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 from pydantic import BaseModel
+
+_ROOT_PROJECT = Path(__file__).resolve().parent.parent
 
 
 class InfoPerangkatAudio(BaseModel):
@@ -256,6 +260,91 @@ def pilihTargetMic(
             return cocok
 
     return daftarMic[0]
+
+
+def ambilPythonSubprocess() -> str:
+    # gunakan python.exe konsol bila proses induk berjalan lewat pythonw.exe
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe":
+        kandidat = exe.with_name("python.exe")
+        if kandidat.exists():
+            return str(kandidat)
+    return str(exe)
+
+
+def _ekstrakJsonStdout(teks: str) -> dict[str, Any]:
+    bersih = (teks or "").strip()
+    if not bersih:
+        raise ValueError("Keluaran stdout kosong.")
+    try:
+        data = json.loads(bersih)
+        if isinstance(data, dict):
+            return data
+    except json.JSONDecodeError:
+        pass
+    indeksObjek = bersih.find("{")
+    if indeksObjek >= 0:
+        data = json.loads(bersih[indeksObjek:])
+        if isinstance(data, dict):
+            return data
+    raise ValueError("Format JSON tidak valid.")
+
+
+def daftarPerangkatAudioAman(timeoutDetik: float = 8.0) -> dict[str, Any]:
+    kosong: dict[str, Any] = {
+        "endpoints": {
+            "consoleOutput": None,
+            "communicationsOutput": None,
+            "communicationsInput": None,
+            "consoleInput": None,
+        },
+        "loopback": [],
+        "mic": [],
+    }
+    kwargs: dict[str, Any] = {
+        "cwd": str(_ROOT_PROJECT),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeoutDetik,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    try:
+        # isolasi enumerasi PortAudio di subprocess agar driver audio bermasalah tidak mematikan server
+        proc = subprocess.run(
+            [ambilPythonSubprocess(), "-m", "backend.audio_endpoints"],
+            **kwargs,
+        )
+        if proc.returncode != 0:
+            kosong["error"] = f"Proses daftar audio berhenti (kode {proc.returncode})."
+            return kosong
+        parsed = _ekstrakJsonStdout(proc.stdout)
+        endpoints = parsed.get("endpoints")
+        if not isinstance(endpoints, dict):
+            endpoints = dict(kosong["endpoints"])
+        return {
+            "endpoints": endpoints,
+            "loopback": [
+                InfoPerangkatAudio(**item)
+                for item in (parsed.get("loopback") or [])
+                if isinstance(item, dict)
+            ],
+            "mic": [
+                InfoPerangkatAudio(**item)
+                for item in (parsed.get("mic") or [])
+                if isinstance(item, dict)
+            ],
+        }
+    except subprocess.TimeoutExpired:
+        kosong["error"] = "Pembacaan perangkat audio melebihi batas waktu."
+        return kosong
+    except Exception as exc:
+        kosong["error"] = str(exc)
+        return kosong
 
 
 if __name__ == "__main__":

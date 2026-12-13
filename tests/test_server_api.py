@@ -228,3 +228,79 @@ def test_pin_extension_via_post_proteksi_hapus_aktif_dan_code_gs(tmp_path: Path)
         assert "pHeader.editAsText().setBold" in kode
         assert "pSeg.editAsText().setFontSize(9)" in kode
         assert "asText()" not in kode
+
+
+def test_endpoint_audio_devices_dan_audio_test_aman(tmp_path: Path, monkeypatch):
+    pathCfg = tmp_path / "data" / "config.json"
+    cfg = KonfigurasiApp(
+        groqApiKey="gsk_uji_9999",
+        geminiApiKey="AIza_uji_8888",
+        localToken="token_rahasia_uji",
+    )
+    simpanKonfigurasi(cfg, pathCfg)
+
+    monkeypatch.setattr(
+        "backend.server.daftarPerangkatAudioAman",
+        lambda: {
+            "endpoints": {
+                "consoleOutput": "Speaker Laptop",
+                "communicationsOutput": "Speaker Laptop",
+                "communicationsInput": "Mic Laptop",
+                "consoleInput": "Mic Laptop",
+            },
+            "loopback": [],
+            "mic": [],
+            "error": "Pembacaan perangkat audio melebihi batas waktu.",
+        },
+    )
+    monkeypatch.setattr(
+        "backend.server.tesAudioSingkatAman",
+        lambda preferensi, durasi: {
+            "ok": False,
+            "perangkatTerputus": True,
+            "adaSuara": False,
+            "peakLevel": 0.0,
+            "rmsLevel": 0.0,
+            "perangkatDigunakan": [],
+            "pesan": f"Perangkat '{preferensi}' terputus.",
+        },
+    )
+
+    app = buatApp(
+        pathConfig=pathCfg,
+        pathData=tmp_path / "data",
+        perekamKustom=_MockPerekamServer(),  # type: ignore[arg-type]
+        mulaiWorker=False,
+    )
+
+    with TestClient(app) as client:
+        hdr = {"X-Local-Token": "token_rahasia_uji"}
+
+        devRes = client.get("/api/audio/devices", headers=hdr)
+        assert devRes.status_code == 200
+        assert "endpoints" in devRes.json()
+        assert devRes.json()["loopback"] == []
+        assert "batas waktu" in devRes.json()["error"].lower()
+
+        tesIdle = client.post(
+            "/api/audio/test",
+            headers=hdr,
+            json={"preferensiOutput": "Bluetooth Uji"},
+        )
+        assert tesIdle.status_code == 200
+        assert tesIdle.json()["ok"] is False
+        assert tesIdle.json()["perangkatTerputus"] is True
+
+        # saat status RECORDING, tes audio harus ditolak halus tanpa menyentuh perangkat
+        mulai = client.post("/api/sessions/manual/start", headers=hdr, json={"judul": "Sesi Uji"})
+        assert mulai.status_code == 200
+        tesRekam = client.post(
+            "/api/audio/test",
+            headers=hdr,
+            json={"preferensiOutput": "auto"},
+        )
+        assert tesRekam.status_code == 200
+        assert tesRekam.json()["ok"] is False
+        assert "rekaman berlangsung" in tesRekam.json()["pesan"].lower()
+
+        client.post("/api/sessions/stop", headers=hdr, json={})

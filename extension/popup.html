@@ -46,6 +46,11 @@
       --aksen: #0F766E;
       --aksen-hover: #115E59;
       --teks-di-aksen: #FFFFFF;
+      --bahaya: #B91C1C;
+      --bahaya-hover: #991B1B;
+      --teks-di-bahaya: #FFFFFF;
+      --sukses: #15803D;
+      --bg-input: #FFFFFF;
       --rekam: #B91C1C;
       --finalizing: #78350F;
     }
@@ -62,6 +67,11 @@
         --aksen: #2DD4BF;
         --aksen-hover: #14B8A6;
         --teks-di-aksen: #0B1716;
+        --bahaya: #B91C1C;
+        --bahaya-hover: #991B1B;
+        --teks-di-bahaya: #FFFFFF;
+        --sukses: #4ADE80;
+        --bg-input: #262522;
         --rekam: #FCA5A5;
         --finalizing: #FDE68A;
       }
@@ -167,6 +177,35 @@
       flex-shrink: 0;
     }
 
+    .tersembunyi {
+      display: none !important;
+    }
+
+    .label-input {
+      display: block;
+      margin-bottom: 5px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--teks-sekunder);
+    }
+
+    .input-teks {
+      width: 100%;
+      min-height: 44px;
+      padding: 9px 11px;
+      margin-bottom: 10px;
+      border: 1px solid var(--garis-kontrol);
+      border-radius: 8px;
+      background-color: var(--bg-input);
+      color: var(--teks-utama);
+      font-family: var(--font-isi);
+      font-size: 13px;
+    }
+
+    .input-teks::placeholder {
+      color: var(--teks-sekunder);
+    }
+
     .btn {
       width: 100%;
       min-height: 44px;
@@ -185,17 +224,65 @@
       transition: background-color 140ms ease, transform 80ms ease;
     }
 
-    .btn:hover {
+    .btn-utama {
+      background-color: var(--aksen);
+      color: var(--teks-di-aksen);
+    }
+
+    .btn-utama:hover:not(:disabled) {
       background-color: var(--aksen-hover);
     }
 
-    .btn:active {
+    .btn-bahaya {
+      background-color: var(--bahaya);
+      color: var(--teks-di-bahaya);
+    }
+
+    .btn-bahaya:hover:not(:disabled) {
+      background-color: var(--bahaya-hover);
+    }
+
+    .btn-sekunder {
+      background-color: var(--bg-kartu);
+      color: var(--teks-utama);
+      border-color: var(--garis-kontrol);
+    }
+
+    .btn-sekunder:hover:not(:disabled) {
+      background-color: var(--bg-sub);
+    }
+
+    .btn:active:not(:disabled) {
       transform: translateY(1px);
+    }
+
+    .btn:disabled {
+      opacity: 0.58;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    .pesan-aksi {
+      margin: 8px 0 0;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--teks-sekunder);
+    }
+
+    .pesan-aksi.sukses {
+      color: var(--sukses);
+    }
+
+    .pesan-aksi.gagal {
+      color: var(--rekam);
     }
 
     @media (prefers-reduced-motion: reduce) {
       .btn {
         transition: none;
+      }
+      .btn:active:not(:disabled) {
+        transform: none;
       }
     }
   </style>
@@ -212,12 +299,27 @@
       <p id="teksDetail" class="sekunder">Menghubungkan ke 127.0.0.1:8765</p>
     </div>
     <div class="kartu">
+      <div id="grupJudulManual">
+        <label class="label-input" for="inputJudulManual">Judul sesi (opsional)</label>
+        <input type="text" id="inputJudulManual" class="input-teks" maxlength="120" placeholder="Contoh: Diskusi Zoom atau Kelas">
+      </div>
+      <button type="button" id="btnMulaiManual" class="btn btn-utama" disabled>
+        <svg class="ikon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm0-160a72,72,0,1,0,72,72A72.08,72.08,0,0,0,128,56Zm0,128a56,56,0,1,1,56-56A56.06,56.06,0,0,1,128,184Z"/></svg>
+        <span>Mulai Rekam Manual</span>
+      </button>
+      <button type="button" id="btnStopRekam" class="btn btn-bahaya tersembunyi">
+        <svg class="ikon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216ZM160,88H96a8,8,0,0,0-8,8v64a8,8,0,0,0,8,8h64a8,8,0,0,0,8-8V96A8,8,0,0,0,160,88Zm-8,64H104V104h48Z"/></svg>
+        <span>Hentikan Rekaman</span>
+      </button>
+      <p id="pesanAksi" class="pesan-aksi tersembunyi" role="status" aria-live="polite"></p>
+    </div>
+    <div class="kartu">
       <label class="opsi" for="chkAutoCC">
         <input type="checkbox" id="chkAutoCC">
         <span>Auto nyalakan Live Captions (CC) agar deteksi pembicara lebih akurat</span>
       </label>
     </div>
-    <button type="button" id="btnBukaDashboard" class="btn">
+    <button type="button" id="btnBukaDashboard" class="btn btn-sekunder">
       <svg class="ikon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,104a8,8,0,0,1-16,0V59.32l-66.33,66.34a8,8,0,0,1-11.32-11.32L196.68,48H152a8,8,0,0,1,0-16h64a8,8,0,0,1,8,8Zm-40,24a8,8,0,0,0-8,8v72H48V80h72a8,8,0,0,0,0-16H48A16,16,0,0,0,32,80V208a16,16,0,0,0,16,16H176a16,16,0,0,0,16-16V136A8,8,0,0,0,184,128Z"/></svg>
       <span>Buka Dashboard Live</span>
     </button>

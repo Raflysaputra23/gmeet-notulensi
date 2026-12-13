@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import argparse
 import collections
+import json
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -11,13 +14,17 @@ import numpy as np
 
 from backend.audio_endpoints import (
     InfoPerangkatAudio,
+    _cocokkanPerangkat,
+    _ekstrakJsonStdout,
     ambilNamaEndpointWindows,
+    ambilPythonSubprocess,
     daftarPerangkatAudio,
     pilihTargetLoopback,
     pilihTargetMic,
 )
 
 SAMPLE_RATE_TARGET = 16000
+_ROOT_PROJECT = Path(__file__).resolve().parent.parent
 
 
 def hitungRms(pcmFloat32: np.ndarray) -> float:
@@ -168,7 +175,9 @@ class _StreamAktif:
 
     def tutup(self) -> None:
         try:
-            self.stream.stop_stream()
+            # hindari memanggil stop_stream pada stream yang sudah aborted akibat perangkat terputus
+            if not hasattr(self.stream, "is_active") or self.stream.is_active():
+                self.stream.stop_stream()
         except Exception:
             pass
         try:
@@ -346,6 +355,16 @@ class PerekamAudio:
             except Exception:
                 perluRebind = True
                 break
+
+        if self._micStream is not None and not perluRebind:
+            try:
+                if (
+                    hasattr(self._micStream.stream, "is_active")
+                    and not self._micStream.stream.is_active()
+                ):
+                    perluRebind = True
+            except Exception:
+                perluRebind = True
 
         if not self._loopbackStreams:
             perluRebind = True
@@ -602,12 +621,37 @@ def tesAudioSingkat(
     streams: list[_StreamAktif] = []
     try:
         infoDev = daftarPerangkatAudio(p)
-        targets = pilihTargetLoopback(
-            infoDev.get("loopback", []), infoDev.get("endpoints", {}), preferensiOutput
-        )
+        daftarLoopback = infoDev.get("loopback", [])
+        preferensiBersih = str(preferensiOutput or "auto").strip()
+
+        if preferensiBersih and preferensiBersih != "auto":
+            cocok = _cocokkanPerangkat(preferensiBersih, daftarLoopback)
+            if cocok is None:
+                for item in daftarLoopback:
+                    if str(item.index) == preferensiBersih:
+                        cocok = item
+                        break
+            if cocok is None:
+                return {
+                    "ok": False,
+                    "perangkatTerputus": True,
+                    "adaSuara": False,
+                    "peakLevel": 0.0,
+                    "rmsLevel": 0.0,
+                    "perangkatDigunakan": [],
+                    "pesan": f"Perangkat '{preferensiBersih}' sedang tidak tersambung. Klik Muat Ulang Perangkat atau pilih Otomatis.",
+                }
+            targets = [cocok]
+        else:
+            targets = pilihTargetLoopback(
+                daftarLoopback, infoDev.get("endpoints", {}), "auto"
+            )
+
         if not targets:
             return {
                 "ok": False,
+                "perangkatTerputus": True,
+                "adaSuara": False,
                 "peakLevel": 0.0,
                 "rmsLevel": 0.0,
                 "perangkatDigunakan": [],
@@ -634,20 +678,57 @@ def tesAudioSingkat(
                 )
                 obj = _StreamAktif(dev, st, "loopback")
                 holder["obj"] = obj
-                st.start_stream()
+                if hasattr(st, "start_stream"):
+                    st.start_stream()
                 streams.append(obj)
             except Exception:
                 continue
 
-        time.sleep(max(0.5, durasiDetik))
+        if not streams:
+            return {
+                "ok": False,
+                "perangkatTerputus": True,
+                "adaSuara": False,
+                "peakLevel": 0.0,
+                "rmsLevel": 0.0,
+                "perangkatDigunakan": [],
+                "pesan": "Gagal membuka perangkat audio karena perangkat tidak aktif atau baru saja terputus. Klik Muat Ulang Perangkat lalu coba lagi.",
+            }
+
+        def _streamMasihAktif(st: _StreamAktif) -> bool:
+            try:
+                return not hasattr(st.stream, "is_active") or bool(st.stream.is_active())
+            except Exception:
+                return False
+
+        batas = time.monotonic() + max(0.5, durasiDetik)
+        terputusDiTengah = False
+        while time.monotonic() < batas:
+            time.sleep(min(0.2, max(0.05, batas - time.monotonic())))
+            if all(not _streamMasihAktif(s) for s in streams):
+                terputusDiTengah = True
+                break
+
+        namaDipakai = [s.perangkat.nama for s in streams]
+        if terputusDiTengah:
+            return {
+                "ok": False,
+                "perangkatTerputus": True,
+                "adaSuara": False,
+                "peakLevel": 0.0,
+                "rmsLevel": 0.0,
+                "perangkatDigunakan": namaDipakai,
+                "pesan": "Perangkat audio terputus di tengah pengujian. Pastikan perangkat tersambung lalu klik Muat Ulang Perangkat.",
+            }
+
         daftarBuf = [s.ambilSemua() for s in streams]
         gabung = gabungSinyalLoopback(daftarBuf)
         rms = hitungRms(gabung)
         peak = float(np.max(np.abs(gabung))) if gabung.size > 0 else 0.0
-        namaDipakai = [s.perangkat.nama for s in streams]
         adaSuara = rms >= 0.0025
         return {
             "ok": True,
+            "perangkatTerputus": False,
             "adaSuara": adaSuara,
             "peakLevel": round(peak, 4),
             "rmsLevel": round(rms, 4),
@@ -665,3 +746,69 @@ def tesAudioSingkat(
             p.terminate()
         except Exception:
             pass
+
+
+def tesAudioSingkatAman(
+    preferensiOutput: str = "auto",
+    durasiDetik: float = 3.0,
+    timeoutDetik: float = 12.0,
+) -> dict[str, Any]:
+    gagalDefault: dict[str, Any] = {
+        "ok": False,
+        "perangkatTerputus": True,
+        "adaSuara": False,
+        "peakLevel": 0.0,
+        "rmsLevel": 0.0,
+        "perangkatDigunakan": [],
+        "pesan": "Perangkat audio terputus atau mengalami gangguan saat pengujian. Layanan tetap aman, silakan klik Muat Ulang Perangkat.",
+    }
+    kwargs: dict[str, Any] = {
+        "cwd": str(_ROOT_PROJECT),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": max(timeoutDetik, durasiDetik + 8.0),
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    try:
+        # jalankan pengujian PortAudio di subprocess terpisah agar crash driver C tidak mematikan layanan
+        proc = subprocess.run(
+            [
+                ambilPythonSubprocess(),
+                "-m",
+                "backend.audio_recorder",
+                "--tes-audio",
+                f"--preferensi={str(preferensiOutput or 'auto')}",
+                f"--durasi={durasiDetik}",
+            ],
+            **kwargs,
+        )
+        if proc.returncode != 0:
+            return dict(gagalDefault)
+        hasil = _ekstrakJsonStdout(proc.stdout)
+        return hasil
+    except subprocess.TimeoutExpired:
+        resp = dict(gagalDefault)
+        resp["pesan"] = (
+            "Pengujian audio melebihi batas waktu karena perangkat tidak merespons. "
+            "Layanan tetap aman, silakan klik Muat Ulang Perangkat."
+        )
+        return resp
+    except Exception:
+        return dict(gagalDefault)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Utilitas pengujian audio WASAPI")
+    parser.add_argument("--tes-audio", action="store_true")
+    parser.add_argument("--preferensi", default="auto")
+    parser.add_argument("--durasi", type=float, default=3.0)
+    args = parser.parse_args()
+    if args.tes_audio:
+        hasil = tesAudioSingkat(args.preferensi, args.durasi)
+        print(json.dumps(hasil, ensure_ascii=False))
+    sys.exit(0)

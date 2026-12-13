@@ -243,3 +243,104 @@ async def test_proteksi_sesi_manual_lock_finalizing_dan_tray_stop(dbUji, configU
         assert panggilanStop == [{"dariManual": True}]
     finally:
         await manajer.hentikanBackgroundTasks()
+
+
+@pytest.mark.asyncio
+async def test_notifikasi_desktop_dan_payload_sse_selesai(dbUji, configUji, tmp_path: Path):
+    perekam = _MockPerekam()
+
+    class _MockGdocsToggle:
+        def __init__(self):
+            self.gagal = False
+
+        async def kirimKeGoogleDocs(self, sesi, dataRangkuman, daftarSegmen, mode="create"):
+            if self.gagal:
+                return {"ok": False, "status": "failed", "error": "Timeout webhook"}
+            return {
+                "ok": True,
+                "status": "synced",
+                "docId": "doc_notif",
+                "docUrl": "https://docs.google.com/document/d/doc_notif/edit",
+                "revisi": 1,
+            }
+
+    gdocs = _MockGdocsToggle()
+    manajer = ManajerSesi(
+        db=dbUji,
+        perekam=perekam,  # type: ignore[arg-type]
+        perangkum=_MockPerangkum(),  # type: ignore[arg-type]
+        pengirimGdocs=gdocs,  # type: ignore[arg-type]
+        ambilConfig=lambda: configUji,
+        folderAudio=tmp_path / "audio",
+        gracePeriodDetik=20.0,
+    )
+    notifikasiMasuk: list[tuple[str, str]] = []
+
+    def listenerRusak(judul: str, pesan: str):
+        raise RuntimeError("error listener harus diabaikan")
+
+    manajer.pasangNotifikasiDesktop(listenerRusak)
+    manajer.pasangNotifikasiDesktop(lambda j, p: notifikasiMasuk.append((j, p)))
+
+    manajer.mulaiBackgroundTasks()
+    try:
+        # skenario 1: sesi selesai dengan transkrip dan gdocs sukses
+        res1 = await manajer.mulaiManual("Kuliah Jaringan")
+        sid1 = res1["sesiId"]
+        c1 = dbUji.tambahChunk(sid1, 1, "loopback", "a.mp3", 0, 5000, status="done")
+        dbUji.tambahSegmenTranskrip(
+            sid1,
+            c1,
+            [{"mulai_ms": 0, "selesai_ms": 4000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Bahas TCP"}],
+        )
+        await manajer.hentikanSesiAktif(dariManual=True)
+        await asyncio.sleep(0.25)
+        assert any("Rangkuman Selesai" in j and "Google Docs" in p for j, p in notifikasiMasuk)
+
+        # skenario 2: sinkron manual gdocs sukses & gagal
+        notifikasiMasuk.clear()
+        await manajer.sinkronKeGoogleDocs(sid1, mode="create")
+        assert any("Tersimpan ke Google Docs" in j for j, _ in notifikasiMasuk)
+
+        notifikasiMasuk.clear()
+        gdocs.gagal = True
+        await manajer.sinkronKeGoogleDocs(sid1, mode="create")
+        assert any("Gagal Kirim Google Docs" in j and "Timeout webhook" in p for j, p in notifikasiMasuk)
+
+        # skenario 3: buat ulang rangkuman
+        notifikasiMasuk.clear()
+        await manajer.buatUlangRangkuman(sid1)
+        assert any("Rangkuman Diperbarui" in j for j, _ in notifikasiMasuk)
+
+        # skenario 4: sesi selesai tanpa ucapan
+        notifikasiMasuk.clear()
+        await manajer.mulaiManual("Sesi Hening")
+        await manajer.hentikanSesiAktif(dariManual=True)
+        await asyncio.sleep(0.25)
+        assert any("Sesi Selesai" in j for j, _ in notifikasiMasuk)
+
+        # uji AplikasiTray.kirimNotifikasi membatasi panjang sesuai limit struct Win32
+        from backend.tray_app import AplikasiTray
+
+        notifikasiIkon: list[tuple[str, str]] = []
+
+        class _IkonDummy:
+            HAS_NOTIFICATION = True
+
+            def notify(self, message, title=None):
+                notifikasiIkon.append((title or "", message))
+
+        tray = AplikasiTray(
+            manajer=manajer,
+            loopServer=asyncio.get_running_loop(),
+            port=8765,
+            onKeluar=lambda: None,
+        )
+        tray._berjalan = True
+        tray._ikon = _IkonDummy()  # type: ignore[assignment]
+        tray.kirimNotifikasi("J" * 100, "P" * 350)
+        assert len(notifikasiIkon) == 1
+        assert len(notifikasiIkon[0][0]) <= 60
+        assert len(notifikasiIkon[0][1]) <= 240
+    finally:
+        await manajer.hentikanBackgroundTasks()

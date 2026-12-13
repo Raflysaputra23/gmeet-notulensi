@@ -1,6 +1,9 @@
+import subprocess
+
 from backend.audio_endpoints import (
     InfoPerangkatAudio,
     daftarPerangkatAudio,
+    daftarPerangkatAudioAman,
     pilihTargetLoopback,
     pilihTargetMic,
 )
@@ -124,3 +127,35 @@ def test_daftar_perangkat_audio_dengan_mock_pyaudio(monkeypatch):
     assert len(hasil["mic"]) == 1
     assert "Output Utama" in hasil["loopback"][0].peran
     assert hasil["mic"][0].peran == "Mic Utama"
+
+
+def test_daftar_perangkat_audio_aman_subprocess_crash_dan_timeout(monkeypatch):
+    def mockCrash(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], -1073741819, stdout="", stderr="Access violation")
+
+    monkeypatch.setattr("backend.audio_endpoints.subprocess.run", mockCrash)
+    hasilCrash = daftarPerangkatAudioAman(timeoutDetik=2.0)
+    assert hasilCrash["loopback"] == []
+    assert hasilCrash["mic"] == []
+    assert "endpoints" in hasilCrash
+    assert "error" in hasilCrash
+
+    def mockTimeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=args[0], timeout=2.0)
+
+    monkeypatch.setattr("backend.audio_endpoints.subprocess.run", mockTimeout)
+    hasilTimeout = daftarPerangkatAudioAman(timeoutDetik=2.0)
+    assert hasilTimeout["loopback"] == []
+    assert hasilTimeout["mic"] == []
+    assert "batas waktu" in hasilTimeout["error"].lower()
+
+
+def test_daftar_perangkat_audio_aman_subprocess_nyata():
+    hasil = daftarPerangkatAudioAman(timeoutDetik=8.0)
+    assert isinstance(hasil.get("endpoints"), dict)
+    assert isinstance(hasil.get("loopback"), list)
+    assert isinstance(hasil.get("mic"), list)
+    for item in hasil["loopback"]:
+        assert isinstance(item, InfoPerangkatAudio)
+    for item in hasil["mic"]:
+        assert isinstance(item, InfoPerangkatAudio)

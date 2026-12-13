@@ -60,6 +60,7 @@ class ManajerSesi:
         }
 
         self._pelangganSse: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._pendengarNotifikasi: list[Callable[[str, str], None]] = []
         self._taskFinalisasi: set[asyncio.Task] = set()
         self._taskWatchdog: asyncio.Task | None = None
         self._berjalan = False
@@ -67,6 +68,20 @@ class ManajerSesi:
 
     def pasangLoop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
+
+    def pasangNotifikasiDesktop(self, callback: Callable[[str, str], None]) -> None:
+        if callback not in self._pendengarNotifikasi:
+            self._pendengarNotifikasi.append(callback)
+
+    def lepasNotifikasiDesktop(self, callback: Callable[[str, str], None]) -> None:
+        self._pendengarNotifikasi = [cb for cb in self._pendengarNotifikasi if cb is not callback]
+
+    def _kirimNotifikasiDesktop(self, judul: str, pesan: str) -> None:
+        for cb in list(self._pendengarNotifikasi):
+            try:
+                cb(judul, pesan)
+            except Exception:
+                pass
 
     def mulaiBackgroundTasks(self) -> None:
         if self._berjalan:
@@ -407,6 +422,8 @@ class ManajerSesi:
             )
 
     async def _finalisasiSesiAsync(self, sessionId: str) -> None:
+        sesiAwal = self._db.ambilSesi(sessionId) or {}
+        judulSesi = str(sesiAwal.get("judul") or "Notulen Meeting")
         try:
             # tunggu seluruh chunk antrean sesi selesai ditranskrip maksimal 10 menit
             batas = time.monotonic() + 600.0
@@ -420,8 +437,15 @@ class ManajerSesi:
 
             # lewati auto-upload Google Docs bila sesi kosong tanpa ucapan
             sesiTerkini = self._db.ambilSesi(sessionId)
+            if sesiTerkini and sesiTerkini.get("judul"):
+                judulSesi = str(sesiTerkini["judul"])
+            gdocsStatus = str((sesiTerkini or {}).get("gdocs_status") or "not_configured")
+            gdocsUrl = str((sesiTerkini or {}).get("gdocs_url") or "")
+            gdocsError = ""
+
             if sesiTerkini and len(daftarSegmen) == 0:
-                self._db.perbaruiSesi(sessionId, gdocs_status="skipped_empty")
+                gdocsStatus = "skipped_empty"
+                self._db.perbaruiSesi(sessionId, gdocs_status=gdocsStatus)
             elif sesiTerkini:
                 resGdocs = await self._pengirimGdocs.kirimKeGoogleDocs(
                     sesiTerkini,
@@ -430,28 +454,65 @@ class ManajerSesi:
                     mode="create",
                 )
                 if resGdocs.get("ok"):
+                    gdocsStatus = "synced"
+                    gdocsUrl = str(resGdocs.get("docUrl") or "")
                     self._db.perbaruiSesi(
                         sessionId,
                         gdocs_doc_id=resGdocs["docId"],
-                        gdocs_url=resGdocs["docUrl"],
+                        gdocs_url=gdocsUrl,
                         gdocs_status="synced",
                         gdocs_revisi=resGdocs["revisi"],
                     )
                 else:
+                    gdocsStatus = str(resGdocs.get("status") or "failed")
+                    gdocsError = str(resGdocs.get("error") or "")
                     self._db.perbaruiSesi(
                         sessionId,
-                        gdocs_status=resGdocs.get("status", "failed"),
-                        error_terakhir=resGdocs.get("error"),
+                        gdocs_status=gdocsStatus,
+                        error_terakhir=gdocsError or None,
                     )
 
-            self._kirimEvent("sesi_selesai", {"sessionId": sessionId})
+            self._kirimEvent(
+                "sesi_selesai",
+                {
+                    "sessionId": sessionId,
+                    "judul": judulSesi,
+                    "gdocsStatus": gdocsStatus,
+                    "gdocsUrl": gdocsUrl,
+                    "gdocsError": gdocsError,
+                },
+            )
+            if gdocsStatus == "synced":
+                self._kirimNotifikasiDesktop(
+                    "Rangkuman Selesai",
+                    f"{judulSesi} tersimpan lokal dan ke Google Docs.",
+                )
+            elif gdocsStatus == "skipped_empty":
+                self._kirimNotifikasiDesktop(
+                    "Sesi Selesai",
+                    f"{judulSesi} selesai tanpa ucapan yang terekam.",
+                )
+            elif gdocsStatus == "failed":
+                self._kirimNotifikasiDesktop(
+                    "Rangkuman Selesai (Lokal)",
+                    f"{judulSesi} tersimpan lokal. Kirim Google Docs gagal: {gdocsError}",
+                )
+            else:
+                self._kirimNotifikasiDesktop(
+                    "Rangkuman Selesai",
+                    f"{judulSesi} selesai dirangkum dan masuk ke Arsip Notulen.",
+                )
         except Exception as exc:
             self._db.perbaruiSesi(
                 sessionId,
                 status="FAILED",
                 error_terakhir=str(exc),
             )
-            self._kirimEvent("sesi_selesai", {"sessionId": sessionId, "error": str(exc)})
+            self._kirimEvent(
+                "sesi_selesai",
+                {"sessionId": sessionId, "judul": judulSesi, "error": str(exc)},
+            )
+            self._kirimNotifikasiDesktop("Rangkuman Gagal", f"{judulSesi}: {exc}")
         finally:
             if self._status == "FINALIZING" and not self._sesiAktifId:
                 self._status = "IDLE"
@@ -462,10 +523,18 @@ class ManajerSesi:
         if not sesi:
             raise ValueError("Sesi tidak ditemukan.")
         hasil = await self._perangkum.buatRangkumanFinal(sessionId)
+        judulSesi = str(sesi.get("judul") or "Notulen Meeting")
         # tandai doc lama outdated tanpa menimpa catatan pribadi user
         if sesi.get("gdocs_doc_id"):
             self._db.perbaruiSesi(sessionId, gdocs_status="outdated")
-        self._kirimEvent("sesi_selesai", {"sessionId": sessionId, "regenerated": True})
+        self._kirimEvent(
+            "sesi_selesai",
+            {"sessionId": sessionId, "judul": judulSesi, "regenerated": True},
+        )
+        self._kirimNotifikasiDesktop(
+            "Rangkuman Diperbarui",
+            f"{judulSesi} berhasil disusun ulang.",
+        )
         return self._db.ambilSesi(sessionId) or hasil
 
     async def sinkronKeGoogleDocs(
@@ -474,6 +543,7 @@ class ManajerSesi:
         sesi = self._db.ambilSesi(sessionId)
         if not sesi:
             raise ValueError("Sesi tidak ditemukan.")
+        judulSesi = str(sesi.get("judul") or "Notulen Meeting")
         try:
             dataRangkuman = json.loads(sesi.get("rangkuman_final_json") or "{}")
         except json.JSONDecodeError:
@@ -498,12 +568,23 @@ class ManajerSesi:
                 gdocs_revisi=res["revisi"],
                 error_terakhir=None,
             )
-            self._kirimEvent("gdocs_berubah", {"sessionId": sessionId, **res})
+            self._kirimEvent(
+                "gdocs_berubah",
+                {"sessionId": sessionId, "judul": judulSesi, **res},
+            )
+            self._kirimNotifikasiDesktop(
+                "Tersimpan ke Google Docs",
+                f"{judulSesi} berhasil dikirim ke Google Docs.",
+            )
         else:
             self._db.perbaruiSesi(
                 sessionId,
                 gdocs_status=res.get("status", "failed"),
                 error_terakhir=res.get("error"),
+            )
+            self._kirimNotifikasiDesktop(
+                "Gagal Kirim Google Docs",
+                f"{judulSesi}: {res.get('error') or 'Terjadi kesalahan.'}",
             )
         return res
 

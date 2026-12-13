@@ -5,6 +5,10 @@ const stateApp = {
   liveSummaries: [],
   importantAlerts: [],
   sesiArsipTerpilih: null,
+  sedangSyncGdocsLokal: null,
+  sedangRegenerateLokal: null,
+  sedangMuatPerangkat: false,
+  timerDeviceChange: null,
   timerInterval: null,
 };
 
@@ -21,6 +25,7 @@ const IKON_PHOSPHOR = {
   trash: "M216,48H176V40a24,24,0,0,0-24-24H104A24,24,0,0,0,80,40v8H40a8,8,0,0,0,0,16h8V208a16,16,0,0,0,16,16H192a16,16,0,0,0,16-16V64h8a8,8,0,0,0,0-16ZM96,40a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8v8H96Zm96,168H64V64H192ZM112,104v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Zm48,0v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Z",
   arrowRight: "M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z",
   checkCircle: "M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z",
+  x: "M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z",
 };
 
 function buatIkonSvg(nama, ukuran = 16) {
@@ -31,6 +36,74 @@ function buatIkonSvg(nama, ukuran = 16) {
 
 function el(id) {
   return document.getElementById(id);
+}
+
+function tampilkanToast({
+  tipe = "info",
+  judul = "",
+  pesan = "",
+  aksiLabel = "",
+  onAksi = null,
+  tautanUrl = "",
+  tautanLabel = "",
+  durasiMs = 7000,
+}) {
+  const wadah = el("wadahNotifikasi");
+  if (!wadah) return;
+
+  while (wadah.children.length >= 3) {
+    wadah.removeChild(wadah.firstElementChild);
+  }
+
+  const toast = document.createElement("div");
+  const kelasTipe = ["sukses", "gagal", "peringatan", "info"].includes(tipe) ? tipe : "info";
+  toast.className = `toast-item toast-${kelasTipe}`;
+  toast.setAttribute("role", kelasTipe === "gagal" ? "alert" : "status");
+
+  const ikonNama = kelasTipe === "sukses" ? "checkCircle" : "warningCircle";
+  const tautanAman = urlGoogleDocsAman(tautanUrl)
+    ? `<a href="${escapeHtml(tautanUrl)}" target="_blank" rel="noopener noreferrer" class="btn-sekunder">${buatIkonSvg("arrowSquareOut", 15)}<span>${escapeHtml(tautanLabel || "Buka Google Docs")}</span></a>`
+    : "";
+  const tombolAksiHtml = aksiLabel && typeof onAksi === "function"
+    ? `<button type="button" class="btn-utama toast-btn-aksi"><span>${escapeHtml(aksiLabel)}</span></button>`
+    : "";
+  const blokAksi = tombolAksiHtml || tautanAman
+    ? `<div class="toast-aksi">${tombolAksiHtml}${tautanAman}</div>`
+    : "";
+
+  toast.innerHTML = `
+    <span class="toast-ikon">${buatIkonSvg(ikonNama, 20)}</span>
+    <div class="toast-isi">
+      <p class="toast-judul">${escapeHtml(judul)}</p>
+      <p class="toast-pesan">${escapeHtml(pesan)}</p>
+      ${blokAksi}
+    </div>
+    <button type="button" class="btn-ikon-tutup toast-tutup" aria-label="Tutup notifikasi">${buatIkonSvg("x", 15)}</button>
+  `;
+
+  let timerId = null;
+  const tutupToast = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (toast.parentElement) {
+      toast.parentElement.removeChild(toast);
+    }
+  };
+
+  toast.querySelector(".toast-tutup").addEventListener("click", tutupToast);
+  const btnAksi = toast.querySelector(".toast-btn-aksi");
+  if (btnAksi && typeof onAksi === "function") {
+    btnAksi.addEventListener("click", () => {
+      onAksi();
+      tutupToast();
+    });
+  }
+  if (durasiMs > 0) {
+    timerId = setTimeout(tutupToast, durasiMs);
+  }
+  wadah.appendChild(toast);
 }
 
 function tampilkanBannerError(pesan) {
@@ -44,13 +117,16 @@ function sembunyikanBannerError() {
 }
 
 function urlGoogleDocsAman(url) {
-  return /^https:\/\/docs\.google\.com\//i.test(String(url || "").trim());
+  return /^https:\/\/docs\.google\.com\/[^\s"'<>]+$/i.test(String(url || "").trim());
 }
 
 function escapeHtml(teks) {
-  const div = document.createElement("div");
-  div.textContent = teks == null ? "" : String(teks);
-  return div.innerHTML;
+  return String(teks == null ? "" : teks)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function formatDetik(totalDetik) {
@@ -302,11 +378,83 @@ function sambungkanSse() {
     stateApp.importantAlerts.push(item);
     renderAlertsLive();
   });
-  sumber.addEventListener("sesi_selesai", () => {
+  sumber.addEventListener("sesi_selesai", (ev) => {
     muatStatusAwal().catch(() => {});
     muatDaftarArsip().catch(() => {});
+    let payload = {};
+    try {
+      payload = JSON.parse(ev.data || "{}");
+    } catch (_) {}
+
+    const judulSesi = payload.judul || "Notulen meeting";
+    if (payload.error) {
+      tampilkanToast({
+        tipe: "gagal",
+        judul: "Rangkuman Gagal",
+        pesan: `${judulSesi}: ${payload.error}`,
+        durasiMs: 12000,
+      });
+      return;
+    }
+
+    if (payload.regenerated) {
+      if (stateApp.sedangRegenerateLokal === payload.sessionId) {
+        return;
+      }
+      tampilkanToast({
+        tipe: "sukses",
+        judul: "Rangkuman Diperbarui",
+        pesan: `${judulSesi} berhasil disusun ulang.`,
+        aksiLabel: payload.sessionId ? "Lihat Notulen" : "",
+        onAksi: payload.sessionId
+          ? () => {
+              pindahTab("arsip");
+              bukaDetailArsip(payload.sessionId);
+            }
+          : null,
+      });
+      return;
+    }
+
+    let tipeToast = "sukses";
+    let judulToast = "Rangkuman Selesai";
+    let pesanToast = `${judulSesi} siap dibaca di Arsip Notulen.`;
+    if (payload.gdocsStatus === "synced") {
+      pesanToast = `${judulSesi} tersimpan lokal dan ke Google Docs.`;
+    } else if (payload.gdocsStatus === "skipped_empty") {
+      tipeToast = "info";
+      judulToast = "Sesi Selesai";
+      pesanToast = `${judulSesi} berakhir tanpa ucapan yang terekam.`;
+    } else if (payload.gdocsStatus === "failed") {
+      tipeToast = "peringatan";
+      judulToast = "Rangkuman Selesai (Lokal)";
+      pesanToast = `${judulSesi} tersimpan lokal, namun gagal kirim ke Google Docs${payload.gdocsError ? `: ${payload.gdocsError}` : "."}`;
+    }
+
+    tampilkanToast({
+      tipe: tipeToast,
+      judul: judulToast,
+      pesan: pesanToast,
+      aksiLabel: payload.sessionId ? "Lihat Notulen" : "",
+      onAksi: payload.sessionId
+        ? () => {
+            pindahTab("arsip");
+            bukaDetailArsip(payload.sessionId);
+          }
+        : null,
+      tautanUrl: payload.gdocsUrl || "",
+      tautanLabel: "Buka Google Docs",
+      durasiMs: 10000,
+    });
   });
-  sumber.addEventListener("gdocs_berubah", () => {
+  sumber.addEventListener("gdocs_berubah", (ev) => {
+    let payload = {};
+    try {
+      payload = JSON.parse(ev.data || "{}");
+    } catch (_) {}
+    if (payload.sessionId && stateApp.sedangSyncGdocsLokal === payload.sessionId) {
+      return;
+    }
     if (stateApp.sesiArsipTerpilih) {
       bukaDetailArsip(stateApp.sesiArsipTerpilih).catch(() => {});
     }
@@ -371,7 +519,7 @@ async function muatDaftarArsip() {
   }
 }
 
-async function bukaDetailArsip(sessionId) {
+async function bukaDetailArsip(sessionId, pesanStatus = null) {
   stateApp.sesiArsipTerpilih = sessionId;
   perbaruiSorotanDaftarArsip(sessionId);
   const panel = el("detailArsipContainer");
@@ -480,8 +628,17 @@ async function bukaDetailArsip(sessionId) {
       </div>
     `;
 
+    const stAwal = el("statusAksiDetail");
+    if (pesanStatus && pesanStatus.teks) {
+      stAwal.textContent = pesanStatus.teks;
+      stAwal.className = `teks-status-tes ${pesanStatus.tipe || "sukses"}`;
+    }
+
     el("btnSyncGdocsDetail").addEventListener("click", async () => {
+      const btn = el("btnSyncGdocsDetail");
       const st = el("statusAksiDetail");
+      btn.disabled = true;
+      stateApp.sedangSyncGdocsLokal = sesi.id;
       st.textContent = "Mengirim ke Google Docs...";
       st.className = "teks-status-tes";
       try {
@@ -490,11 +647,30 @@ async function bukaDetailArsip(sessionId) {
           body: JSON.stringify({ mode: "create" }),
         });
         if (!res.ok) throw new Error(res.error || "Gagal menyimpan ke Google Docs.");
-        await bukaDetailArsip(sesi.id);
+        await bukaDetailArsip(sesi.id, {
+          teks: "Berhasil dikirim ke Google Docs.",
+          tipe: "sukses",
+        });
         await muatDaftarArsip();
+        tampilkanToast({
+          tipe: "sukses",
+          judul: "Tersimpan ke Google Docs",
+          pesan: `${sesi.judul} berhasil disalin ke Google Docs.`,
+          tautanUrl: res.docUrl || "",
+          tautanLabel: "Buka Google Docs",
+        });
       } catch (err) {
         st.textContent = err.message;
         st.className = "teks-status-tes gagal";
+        btn.disabled = false;
+        tampilkanToast({
+          tipe: "gagal",
+          judul: "Gagal Kirim Google Docs",
+          pesan: err.message,
+          durasiMs: 10000,
+        });
+      } finally {
+        stateApp.sedangSyncGdocsLokal = null;
       }
     });
 
@@ -504,6 +680,12 @@ async function bukaDetailArsip(sessionId) {
         await navigator.clipboard.writeText(sesi.rangkuman_final_md || "");
         st.textContent = "Markdown berhasil disalin ke clipboard.";
         st.className = "teks-status-tes sukses";
+        tampilkanToast({
+          tipe: "sukses",
+          judul: "Markdown Disalin",
+          pesan: `Isi ${sesi.judul} disalin ke clipboard.`,
+          durasiMs: 4000,
+        });
       } catch (err) {
         st.textContent = `Gagal menyalin: ${err.message}`;
         st.className = "teks-status-tes gagal";
@@ -511,16 +693,36 @@ async function bukaDetailArsip(sessionId) {
     });
 
     el("btnRegenerateDetail").addEventListener("click", async () => {
+      const btn = el("btnRegenerateDetail");
       const st = el("statusAksiDetail");
+      btn.disabled = true;
+      stateApp.sedangRegenerateLokal = sesi.id;
       st.textContent = "Menyusun ulang rangkuman dari transkrip penuh...";
       st.className = "teks-status-tes";
       try {
         await apiFetch(`/api/sessions/${encodeURIComponent(sesi.id)}/regenerate`, { method: "POST" });
-        await bukaDetailArsip(sesi.id);
+        await bukaDetailArsip(sesi.id, {
+          teks: "Rangkuman berhasil disusun ulang.",
+          tipe: "sukses",
+        });
         await muatDaftarArsip();
+        tampilkanToast({
+          tipe: "sukses",
+          judul: "Rangkuman Diperbarui",
+          pesan: `${sesi.judul} berhasil dirangkum ulang.`,
+        });
       } catch (err) {
         st.textContent = err.message;
         st.className = "teks-status-tes gagal";
+        btn.disabled = false;
+        tampilkanToast({
+          tipe: "gagal",
+          judul: "Gagal Menyusun Ulang",
+          pesan: err.message,
+          durasiMs: 10000,
+        });
+      } finally {
+        stateApp.sedangRegenerateLokal = null;
       }
     });
 
@@ -531,6 +733,12 @@ async function bukaDetailArsip(sessionId) {
         stateApp.sesiArsipTerpilih = null;
         panel.innerHTML = `<div class="daftar-kosong">Sesi berhasil dihapus dari arsip lokal.</div>`;
         await muatDaftarArsip();
+        tampilkanToast({
+          tipe: "info",
+          judul: "Sesi Dihapus",
+          pesan: `${sesi.judul} dihapus dari arsip lokal.`,
+          durasiMs: 4000,
+        });
       } catch (err) {
         const st = el("statusAksiDetail");
         st.textContent = err.message;
@@ -574,10 +782,13 @@ async function muatPengaturan() {
 }
 
 async function muatPerangkatAudio() {
+  if (stateApp.sedangMuatPerangkat) return;
+  stateApp.sedangMuatPerangkat = true;
   try {
     const data = await apiFetch("/api/audio/devices");
     const selOut = el("setOutputAudio");
     const nilaiOut = selOut.dataset.nilaiSaatIni || selOut.value || "auto";
+    delete selOut.dataset.nilaiSaatIni;
     selOut.innerHTML = `<option value="auto">Otomatis (Ikuti Speaker / Headset / TWS aktif)</option>`;
     (data.loopback || []).forEach((dev) => {
       const opt = document.createElement("option");
@@ -595,6 +806,7 @@ async function muatPerangkatAudio() {
 
     const selMic = el("setMicAudio");
     const nilaiMic = selMic.dataset.nilaiSaatIni || selMic.value || "auto";
+    delete selMic.dataset.nilaiSaatIni;
     selMic.innerHTML = `<option value="auto">Otomatis (Mic Panggilan / Utama)</option>`;
     (data.mic || []).forEach((dev) => {
       const opt = document.createElement("option");
@@ -609,10 +821,17 @@ async function muatPerangkatAudio() {
       selMic.appendChild(optOffline);
     }
     selMic.value = nilaiMic;
+    if (data.error) {
+      const st = el("hasilTesAudio");
+      st.textContent = `Gagal membaca perangkat audio: ${data.error}`;
+      st.className = "teks-status-tes gagal";
+    }
   } catch (err) {
     const st = el("hasilTesAudio");
     st.textContent = `Gagal memuat daftar audio: ${err.message}`;
     st.className = "teks-status-tes gagal";
+  } finally {
+    stateApp.sedangMuatPerangkat = false;
   }
 }
 
@@ -629,9 +848,11 @@ async function jalankanTes(endpoint, targetStatusEl, payload = null) {
     if (urlGoogleDocsAman(res.docUrl)) {
       targetStatusEl.innerHTML += ` <a href="${escapeHtml(res.docUrl)}" target="_blank" rel="noopener noreferrer">Buka Dokumen Tes</a>`;
     }
+    return res;
   } catch (err) {
     targetStatusEl.textContent = err.message;
     targetStatusEl.className = "teks-status-tes gagal";
+    return null;
   }
 }
 
@@ -742,6 +963,12 @@ async function inisialisasi() {
       await muatPerangkatAudio();
       st.textContent = "Pengaturan berhasil disimpan.";
       st.className = "teks-status-tes sukses";
+      tampilkanToast({
+        tipe: "sukses",
+        judul: "Pengaturan Disimpan",
+        pesan: "Konfigurasi layanan dan perangkat audio diperbarui.",
+        durasiMs: 4000,
+      });
     } catch (err) {
       st.textContent = err.message;
       st.className = "teks-status-tes gagal";
@@ -757,11 +984,35 @@ async function inisialisasi() {
     jalankanTes("/api/test/gdocs", el("hasilTesGdocs"), { buatDokumenTes: true })
   );
   el("btnMuatPerangkat").addEventListener("click", muatPerangkatAudio);
-  el("btnTesAudio").addEventListener("click", () =>
-    jalankanTes("/api/audio/test", el("hasilTesAudio"), {
-      preferensiOutput: el("setOutputAudio").value,
-    })
-  );
+  el("btnTesAudio").addEventListener("click", async () => {
+    const btn = el("btnTesAudio");
+    btn.disabled = true;
+    try {
+      const res = await jalankanTes("/api/audio/test", el("hasilTesAudio"), {
+        preferensiOutput: el("setOutputAudio").value,
+      });
+      if (res && res.perangkatTerputus) {
+        await muatPerangkatAudio();
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === "function") {
+    navigator.mediaDevices.addEventListener("devicechange", () => {
+      const panelPengaturan = el("panel-pengaturan");
+      if (!panelPengaturan || !panelPengaturan.classList.contains("aktif")) {
+        return;
+      }
+      if (stateApp.timerDeviceChange) {
+        clearTimeout(stateApp.timerDeviceChange);
+      }
+      stateApp.timerDeviceChange = setTimeout(() => {
+        stateApp.timerDeviceChange = null;
+        muatPerangkatAudio();
+      }, 900);
+    });
+  }
   el("btnResetExt").addEventListener("click", async () => {
     try {
       await apiFetch("/api/settings", {
