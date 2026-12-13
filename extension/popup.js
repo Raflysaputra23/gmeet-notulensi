@@ -46,7 +46,7 @@ async function muatStatusPopup() {
       teksDetail.textContent = data.judul || "Google Meet aktif";
     } else if (data.status === "FINALIZING") {
       teksStatus.textContent = "Menyusun Rangkuman Final";
-      teksStatus.className = "status";
+      teksStatus.className = "status finalizing";
       teksDetail.textContent = "Menunggu transkrip dan simpan ke Google Docs.";
     } else {
       teksStatus.textContent = "Layanan Lokal Aktif (Siap)";

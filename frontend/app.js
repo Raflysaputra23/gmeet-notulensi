@@ -8,8 +8,39 @@ const stateApp = {
   timerInterval: null,
 };
 
+// path svg resmi dari paket phosphor-icons untuk UI bebas emote dan simbol ascii
+const IKON_PHOSPHOR = {
+  moon: "M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z",
+  sun: "M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z",
+  warningCircle: "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm-8-80V80a8,8,0,0,1,16,0v56a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,172Z",
+  arrowSquareOut: "M224,104a8,8,0,0,1-16,0V59.32l-66.33,66.34a8,8,0,0,1-11.32-11.32L196.68,48H152a8,8,0,0,1,0-16h64a8,8,0,0,1,8,8Zm-40,24a8,8,0,0,0-8,8v72H48V80h72a8,8,0,0,0,0-16H48A16,16,0,0,0,32,80V208a16,16,0,0,0,16,16H176a16,16,0,0,0,16-16V136A8,8,0,0,0,184,128Z",
+  cloudArrowUp: "M178.34,165.66,160,147.31V208a8,8,0,0,1-16,0V147.31l-18.34,18.35a8,8,0,0,1-11.32-11.32l32-32a8,8,0,0,1,11.32,0l32,32a8,8,0,0,1-11.32,11.32ZM160,40A88.08,88.08,0,0,0,81.29,88.68,64,64,0,1,0,72,216h40a8,8,0,0,0,0-16H72a48,48,0,0,1,0-96c1.1,0,2.2,0,3.29.12A88,88,0,0,0,72,128a8,8,0,0,0,16,0,72,72,0,1,1,100.8,66,8,8,0,0,0,3.2,15.34,7.9,7.9,0,0,0,3.2-.68A88,88,0,0,0,160,40Z",
+  copy: "M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z",
+  downloadSimple: "M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z",
+  arrowsClockwise: "M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,0,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z",
+  trash: "M216,48H176V40a24,24,0,0,0-24-24H104A24,24,0,0,0,80,40v8H40a8,8,0,0,0,0,16h8V208a16,16,0,0,0,16,16H192a16,16,0,0,0,16-16V64h8a8,8,0,0,0,0-16ZM96,40a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8v8H96Zm96,168H64V64H192ZM112,104v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Zm48,0v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Z",
+  arrowRight: "M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z",
+  checkCircle: "M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z",
+};
+
+function buatIkonSvg(nama, ukuran = 16) {
+  const pathData = IKON_PHOSPHOR[nama];
+  if (!pathData) return "";
+  return `<svg class="ikon" style="width:${ukuran}px;height:${ukuran}px" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="${pathData}"/></svg>`;
+}
+
 function el(id) {
   return document.getElementById(id);
+}
+
+function tampilkanBannerError(pesan) {
+  const banner = el("bannerKoneksi");
+  banner.innerHTML = `${buatIkonSvg("warningCircle", 18)}<span>${escapeHtml(pesan)}</span>`;
+  banner.classList.remove("tersembunyi");
+}
+
+function sembunyikanBannerError() {
+  el("bannerKoneksi").classList.add("tersembunyi");
 }
 
 function urlGoogleDocsAman(url) {
@@ -65,10 +96,10 @@ function terapkanTema(tema) {
   const btn = el("btnTema");
   if (tema === "dark") {
     document.documentElement.setAttribute("data-theme", "dark");
-    btn.textContent = "Mode Terang";
+    btn.innerHTML = `${buatIkonSvg("sun", 16)}<span>Mode Terang</span>`;
   } else {
     document.documentElement.removeAttribute("data-theme");
-    btn.textContent = "Mode Gelap";
+    btn.innerHTML = `${buatIkonSvg("moon", 16)}<span>Mode Gelap</span>`;
   }
   localStorage.setItem("notulen_tema", tema);
 }
@@ -168,7 +199,7 @@ function renderCatchupLive() {
   const container = el("daftarCatchupLive");
   if (!stateApp.liveSummaries.length) {
     container.className = "daftar-kosong";
-    container.textContent = "Ringkasan berjalan akan muncul otomatis setiap beberapa menit setelah pembicaraan terekam.";
+    container.textContent = "Ringkasan berjalan muncul otomatis setiap ~3 menit saat pembicaraan terekam.";
     return;
   }
   container.className = "";
@@ -196,7 +227,7 @@ function renderTranskripLive() {
     container.className = "daftar-transkrip daftar-kosong";
     container.textContent = stateApp.transkrip.length
       ? "Tidak ada baris transkrip yang cocok dengan pencarian."
-      : "Transkrip kata per kata beserta nama pembicara akan tampil di sini saat meeting berjalan.";
+      : "Transkrip kata per kata beserta nama pembicara tampil di sini saat meeting berjalan.";
     return;
   }
 
@@ -281,35 +312,53 @@ function sambungkanSse() {
     }
   });
   sumber.onerror = () => {
-    el("bannerKoneksi").textContent = "Koneksi ke layanan lokal terputus sementara, mencoba menyambung ulang...";
-    el("bannerKoneksi").classList.remove("tersembunyi");
+    tampilkanBannerError("Koneksi ke layanan lokal terputus sementara, mencoba menyambung ulang...");
   };
   sumber.onopen = () => {
-    el("bannerKoneksi").classList.add("tersembunyi");
+    sembunyikanBannerError();
   };
+}
+
+function perbaruiSorotanDaftarArsip(sessionId) {
+  document.querySelectorAll("#daftarSesiArsip .btn-sesi-item").forEach((btn) => {
+    const aktif = btn.dataset.id === sessionId;
+    btn.classList.toggle("aktif", aktif);
+    if (aktif) {
+      btn.setAttribute("aria-current", "true");
+    } else {
+      btn.removeAttribute("aria-current");
+    }
+  });
 }
 
 async function muatDaftarArsip() {
   const q = el("inputCariArsip").value.trim();
   const listEl = el("daftarSesiArsip");
+  listEl.innerHTML = `<p class="teks-sekunder">Memuat riwayat notulen...</p>`;
   try {
     const data = await apiFetch(`/api/sessions?q=${encodeURIComponent(q)}`);
     const items = data.items || [];
     if (!items.length) {
-      listEl.innerHTML = `<p class="teks-sekunder">Belum ada riwayat meeting tersimpan.</p>`;
+      listEl.innerHTML = `<p class="teks-sekunder">${q ? "Tidak ada riwayat meeting yang cocok dengan pencarian." : "Belum ada riwayat meeting tersimpan."}</p>`;
       return;
     }
     listEl.innerHTML = items
       .map((s) => {
         const aktif = stateApp.sesiArsipTerpilih === s.id ? "aktif" : "";
-        const badgeGdocs = s.gdocs_status === "synced"
-          ? "Google Docs tersimpan"
+        const ariaCurrent = aktif ? ' aria-current="true"' : "";
+        const tanggal = escapeHtml((s.mulai_pada || "").slice(0, 16).replace("T", " "));
+        const lencanaGdocs = s.gdocs_status === "synced"
+          ? `<span class="lencana lencana-sukses">${buatIkonSvg("checkCircle", 14)}<span>Google Docs</span></span>`
           : s.gdocs_status === "outdated"
-          ? "Perlu sinkron ulang"
-          : "Lokal";
-        return `<button type="button" class="btn-sesi-item ${aktif}" data-id="${escapeHtml(s.id)}">
+          ? `<span class="lencana">Perlu sinkron ulang</span>`
+          : `<span class="lencana">Lokal</span>`;
+        return `<button type="button" class="btn-sesi-item ${aktif}" data-id="${escapeHtml(s.id)}"${ariaCurrent}>
           <strong>${escapeHtml(s.judul)}</strong>
-          <span class="teks-sekunder">${escapeHtml((s.mulai_pada || "").slice(0, 16).replace("T", " "))} | ${escapeHtml(s.status)} | ${badgeGdocs}</span>
+          <span class="meta-sesi-baris">
+            <span class="lencana">${tanggal || "-"}</span>
+            <span class="lencana">${escapeHtml(s.status)}</span>
+            ${lencanaGdocs}
+          </span>
         </button>`;
       })
       .join("");
@@ -324,8 +373,12 @@ async function muatDaftarArsip() {
 
 async function bukaDetailArsip(sessionId) {
   stateApp.sesiArsipTerpilih = sessionId;
+  perbaruiSorotanDaftarArsip(sessionId);
   const panel = el("detailArsipContainer");
   panel.innerHTML = `<p class="teks-sekunder">Memuat detail notulen...</p>`;
+  if (window.innerWidth <= 819) {
+    panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
   try {
     const detail = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
     const sesi = detail.sesi;
@@ -336,7 +389,7 @@ async function bukaDetailArsip(sessionId) {
     } catch (_) {}
 
     const gdocsTombol = urlGoogleDocsAman(sesi.gdocs_url)
-      ? `<a href="${escapeHtml(sesi.gdocs_url)}" target="_blank" rel="noopener noreferrer" class="btn-utama">Buka di Google Docs</a>`
+      ? `<a href="${escapeHtml(sesi.gdocs_url)}" target="_blank" rel="noopener noreferrer" class="btn-utama">${buatIkonSvg("arrowSquareOut", 16)}<span>Buka di Google Docs</span></a>`
       : "";
     const labelSync = sesi.gdocs_status === "outdated"
       ? "Simpan Revisi Baru ke Google Docs"
@@ -366,7 +419,7 @@ async function bukaDetailArsip(sessionId) {
       ? `<ul>${rangkuman.diskusiTanyaJawab
           .map(
             (d) =>
-              `<li><strong>[${escapeHtml(d.waktu || "-")}] ${escapeHtml(d.penanya || "Peserta")} -&gt; ${escapeHtml(d.penjawab || "Pemateri")}:</strong> ${escapeHtml(d.pertanyaan || "")}<br><span class="teks-sekunder">Tanggapan: ${escapeHtml(d.jawaban || "")}</span></li>`
+              `<li class="baris-diskusi-item"><strong class="baris-diskusi-kepala"><span>[${escapeHtml(d.waktu || "-")}] ${escapeHtml(d.penanya || "Peserta")}</span>${buatIkonSvg("arrowRight", 14)}<span>${escapeHtml(d.penjawab || "Pemateri")}:</span></strong> ${escapeHtml(d.pertanyaan || "")}<br><span class="teks-sekunder">Tanggapan: ${escapeHtml(d.jawaban || "")}</span></li>`
           )
           .join("")}</ul>`
       : `<p class="teks-sekunder">Tidak ada sesi tanya jawab yang terekam.</p>`;
@@ -390,16 +443,21 @@ async function bukaDetailArsip(sessionId) {
           .join("")
       : `<p class="teks-sekunder">Transkrip kosong.</p>`;
 
+    const labelMulai = escapeHtml((sesi.mulai_pada || "-").slice(0, 16).replace("T", " "));
     panel.innerHTML = `
       <h2>${escapeHtml(sesi.judul)}</h2>
-      <p class="teks-sekunder">Mulai: ${escapeHtml(sesi.mulai_pada)} | Status: ${escapeHtml(sesi.status)} | Google Docs: ${escapeHtml(sesi.gdocs_status)}</p>
+      <div class="meta-detail-baris">
+        <span class="lencana">Mulai: ${labelMulai}</span>
+        <span class="lencana">Status: ${escapeHtml(sesi.status)}</span>
+        <span class="lencana">Google Docs: ${escapeHtml(sesi.gdocs_status)}</span>
+      </div>
       <div class="detail-aksi">
         ${gdocsTombol}
-        <button type="button" id="btnSyncGdocsDetail" class="btn-sekunder">${labelSync}</button>
-        <button type="button" id="btnSalinMdDetail" class="btn-sekunder">Salin Markdown</button>
-        <a href="/api/sessions/${encodeURIComponent(sesi.id)}/markdown?token=${encodeURIComponent(stateApp.token)}" class="btn-sekunder">Unduh .md</a>
-        <button type="button" id="btnRegenerateDetail" class="btn-sekunder">Buat Ulang Rangkuman</button>
-        <button type="button" id="btnHapusDetail" class="btn-bahaya">Hapus</button>
+        <button type="button" id="btnSyncGdocsDetail" class="btn-sekunder">${buatIkonSvg("cloudArrowUp", 16)}<span>${labelSync}</span></button>
+        <button type="button" id="btnSalinMdDetail" class="btn-sekunder">${buatIkonSvg("copy", 16)}<span>Salin Markdown</span></button>
+        <a href="/api/sessions/${encodeURIComponent(sesi.id)}/markdown?token=${encodeURIComponent(stateApp.token)}" class="btn-sekunder">${buatIkonSvg("downloadSimple", 16)}<span>Unduh .md</span></a>
+        <button type="button" id="btnRegenerateDetail" class="btn-sekunder">${buatIkonSvg("arrowsClockwise", 16)}<span>Buat Ulang Rangkuman</span></button>
+        <button type="button" id="btnHapusDetail" class="btn-bahaya">${buatIkonSvg("trash", 16)}<span>Hapus</span></button>
       </div>
       <p id="statusAksiDetail" class="teks-status-tes" role="status"></p>
       <div class="blok-rangkuman">
@@ -415,9 +473,9 @@ async function bukaDetailArsip(sessionId) {
         ${diskusiHtml}
         <h3>Tindak Lanjut</h3>
         ${tindakHtml}
-        <details style="margin-top:20px;">
+        <details class="lampiran-transkrip">
           <summary><strong>Lampiran Transkrip Lengkap (${transkrip.length} segmen)</strong></summary>
-          <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">${transkripHtml}</div>
+          <div class="isi-lampiran-transkrip">${transkripHtml}</div>
         </details>
       </div>
     `;
@@ -471,7 +529,7 @@ async function bukaDetailArsip(sessionId) {
       try {
         await apiFetch(`/api/sessions/${encodeURIComponent(sesi.id)}`, { method: "DELETE" });
         stateApp.sesiArsipTerpilih = null;
-        panel.innerHTML = `<div class="daftar-kosong">Sesi berhasil dihapus.</div>`;
+        panel.innerHTML = `<div class="daftar-kosong">Sesi berhasil dihapus dari arsip lokal.</div>`;
         await muatDaftarArsip();
       } catch (err) {
         const st = el("statusAksiDetail");
@@ -485,6 +543,7 @@ async function bukaDetailArsip(sessionId) {
 }
 
 async function muatPengaturan() {
+  el("statusKesiapanWrap").innerHTML = `<span class="lencana">Memuat status...</span>`;
   const cfg = await apiFetch("/api/settings");
   el("setGroqKey").value = cfg.groqApiKey || "";
   el("setGeminiKey").value = cfg.geminiApiKey || "";
@@ -502,10 +561,15 @@ async function muatPengaturan() {
     ? `Pairing Extension Chrome: Terkunci ke ${cfg.allowedExtensionId}`
     : "Pairing Extension Chrome: Otomatis mengunci saat extension pertama kali terhubung";
 
+  const buatLencanaStatus = (nama, siap, labelKosong) =>
+    siap
+      ? `<span class="lencana lencana-sukses">${buatIkonSvg("checkCircle", 14)}<span>${nama}: Siap</span></span>`
+      : `<span class="lencana">${nama}: ${labelKosong}</span>`;
+
   el("statusKesiapanWrap").innerHTML = [
-    `<span class="lencana">Groq: ${cfg.groqTersedia ? "Siap" : "Belum diisi"}</span>`,
-    `<span class="lencana">Gemini: ${cfg.geminiTersedia ? "Siap" : "Belum diisi"}</span>`,
-    `<span class="lencana">Google Docs: ${cfg.gdocsTersedia ? "Siap" : "Opsional/Belum diisi"}</span>`,
+    buatLencanaStatus("Groq", cfg.groqTersedia, "Belum diisi"),
+    buatLencanaStatus("Gemini", cfg.geminiTersedia, "Belum diisi"),
+    buatLencanaStatus("Google Docs", cfg.gdocsTersedia, "Opsional"),
   ].join("");
 }
 
@@ -588,8 +652,12 @@ async function inisialisasi() {
     await muatStatusAwal();
     sambungkanSse();
   } catch (err) {
-    el("bannerKoneksi").textContent = `Gagal terhubung ke layanan lokal: ${err.message}`;
-    el("bannerKoneksi").classList.remove("tersembunyi");
+    tampilkanBannerError(`Gagal terhubung ke layanan lokal: ${err.message}`);
+    el("judulSesiLive").textContent = "Layanan Lokal Belum Terhubung";
+    el("subjudulSesiLive").textContent = "Pastikan layanan Notulen GMeet sedang berjalan di latar belakang lalu muat ulang halaman.";
+    renderAlertsLive();
+    renderCatchupLive();
+    renderTranskripLive();
   }
 
   // perbarui timer detik secara halus saat sedang merekam
@@ -610,8 +678,7 @@ async function inisialisasi() {
         body: JSON.stringify({ modeMic: ev.target.value }),
       });
     } catch (err) {
-      el("bannerKoneksi").textContent = `Gagal mengubah mode mic: ${err.message}`;
-      el("bannerKoneksi").classList.remove("tersembunyi");
+      tampilkanBannerError(`Gagal mengubah mode mic: ${err.message}`);
     }
   });
 
@@ -621,6 +688,9 @@ async function inisialisasi() {
     modal.showModal();
   });
   el("btnBatalManual").addEventListener("click", () => modal.close());
+  if (el("btnTutupModalManual")) {
+    el("btnTutupModalManual").addEventListener("click", () => modal.close());
+  }
   el("formModalManual").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const judul = el("inputJudulManual").value.trim();
@@ -632,8 +702,7 @@ async function inisialisasi() {
       });
       await muatStatusAwal();
     } catch (err) {
-      el("bannerKoneksi").textContent = `Gagal memulai rekaman manual: ${err.message}`;
-      el("bannerKoneksi").classList.remove("tersembunyi");
+      tampilkanBannerError(`Gagal memulai rekaman manual: ${err.message}`);
     }
   });
 
@@ -642,8 +711,7 @@ async function inisialisasi() {
       await apiFetch("/api/sessions/stop", { method: "POST", body: "{}" });
       await muatStatusAwal();
     } catch (err) {
-      el("bannerKoneksi").textContent = `Gagal menghentikan rekaman: ${err.message}`;
-      el("bannerKoneksi").classList.remove("tersembunyi");
+      tampilkanBannerError(`Gagal menghentikan rekaman: ${err.message}`);
     }
   });
 
@@ -671,6 +739,7 @@ async function inisialisasi() {
         }),
       });
       await muatPengaturan();
+      await muatPerangkatAudio();
       st.textContent = "Pengaturan berhasil disimpan.";
       st.className = "teks-status-tes sukses";
     } catch (err) {

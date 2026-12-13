@@ -4,35 +4,51 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Notulen GMeet Lokal</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
+  <a href="#kontenUtama" class="skip-link">Lewati ke konten utama</a>
+
   <header class="topbar">
     <div class="topbar-kiri">
       <h1>Notulen GMeet</h1>
-      <span id="pillStatus" class="status-pill status-idle" aria-live="polite">Siap</span>
-      <span id="timerSesi" class="timer-teks" aria-live="off">00:00:00</span>
+      <div class="status-grup">
+        <span id="pillStatus" class="status-pill status-idle" aria-live="polite">Siap</span>
+        <span id="timerSesi" class="timer-teks" aria-live="off">00:00:00</span>
+      </div>
     </div>
     <div class="topbar-kanan">
-      <nav class="nav-tab" aria-label="Menu utama" role="tablist">
-        <button type="button" class="tab-btn aktif" role="tab" aria-selected="true" data-tab="live" id="tabLiveBtn">Sesi Live</button>
-        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="arsip" id="tabArsipBtn">Arsip Notulen</button>
-        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="pengaturan" id="tabPengaturanBtn">Pengaturan</button>
+      <nav class="nav-tab" aria-label="Navigasi utama" role="tablist">
+        <button type="button" class="tab-btn aktif" role="tab" aria-selected="true" data-tab="live" id="tabLiveBtn">
+          <svg class="ikon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,88a40,40,0,1,0,40,40A40,40,0,0,0,128,88Zm0,64a24,24,0,1,1,24-24A24,24,0,0,1,128,152Zm73.71,7.14a80,80,0,0,1-14.08,22.2,8,8,0,0,1-11.92-10.67,63.95,63.95,0,0,0,0-85.33,8,8,0,1,1,11.92-10.67,80.08,80.08,0,0,1,14.08,84.47ZM69,103.09a64,64,0,0,0,11.26,67.58,8,8,0,0,1-11.92,10.67,79.93,79.93,0,0,1,0-106.67A8,8,0,1,1,80.29,85.34,63.77,63.77,0,0,0,69,103.09ZM248,128a119.58,119.58,0,0,1-34.29,84,8,8,0,1,1-11.42-11.2,103.9,103.9,0,0,0,0-145.56A8,8,0,1,1,213.71,44,119.58,119.58,0,0,1,248,128ZM53.71,200.78A8,8,0,1,1,42.29,212a119.87,119.87,0,0,1,0-168,8,8,0,1,1,11.42,11.2,103.9,103.9,0,0,0,0,145.56Z"/></svg>
+          <span>Sesi Live</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="arsip" id="tabArsipBtn">
+          <svg class="ikon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,48H32A16,16,0,0,0,16,64V88a16,16,0,0,0,16,16v88a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V104a16,16,0,0,0,16-16V64A16,16,0,0,0,224,48ZM208,192H48V104H208ZM224,88H32V64H224V88ZM96,136a8,8,0,0,1,8-8h48a8,8,0,0,1,0,16H104A8,8,0,0,1,96,136Z"/></svg>
+          <span>Arsip Notulen</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="pengaturan" id="tabPengaturanBtn">
+          <svg class="ikon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Zm64-24A16,16,0,1,1,88,80,16,16,0,0,1,104,64ZM216,168H199a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16h97a32,32,0,0,0,62,0h17a8,8,0,0,0,0-16Zm-48,24a16,16,0,1,1,16-16A16,16,0,0,1,168,192Z"/></svg>
+          <span>Pengaturan</span>
+        </button>
       </nav>
-      <button type="button" id="btnTema" class="btn-sekunder" aria-label="Ganti tema terang atau gelap">Mode Gelap</button>
+      <button type="button" id="btnTema" class="btn-sekunder btn-tema" aria-label="Ganti tema terang atau gelap">
+        <svg class="ikon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z"/></svg>
+        <span>Mode Gelap</span>
+      </button>
     </div>
   </header>
 
-  <main class="kontainer">
+  <main id="kontenUtama" class="kontainer">
     <div id="bannerKoneksi" class="banner-peringatan tersembunyi" role="alert"></div>
 
-    <!-- Tab 1: Sesi Live -->
     <section id="panel-live" class="panel-tab aktif" role="tabpanel" aria-labelledby="tabLiveBtn">
-      <div class="kartu kartu-kontrol">
+      <div class="kartu kartu-utama kartu-kontrol">
         <div class="baris-kontrol">
           <div class="info-sesi-aktif">
-            <h2 id="judulSesiLive">Menunggu Google Meet</h2>
-            <p id="subjudulSesiLive" class="teks-sekunder">Masuk ke panggilan Google Meet di Chrome atau mulai rekaman manual untuk merekam sumber lain.</p>
+            <h2 id="judulSesiLive">Menghubungkan layanan...</h2>
+            <p id="subjudulSesiLive" class="subjudul-sesi">Memuat status perekam lokal dan koneksi sistem.</p>
           </div>
           <div class="grup-aksi-kontrol">
             <div class="grup-field-inline">
@@ -43,22 +59,34 @@
                 <option value="off">Mati (Fokus Pemateri)</option>
               </select>
             </div>
-            <button type="button" id="btnMulaiManual" class="btn-utama">Rekam Manual</button>
-            <button type="button" id="btnStopManual" class="btn-bahaya tersembunyi">Hentikan Rekaman</button>
+            <button type="button" id="btnMulaiManual" class="btn-utama">
+              <svg class="ikon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm0-160a72,72,0,1,0,72,72A72.08,72.08,0,0,0,128,56Zm0,128a56,56,0,1,1,56-56A56.06,56.06,0,0,1,128,184Z"/></svg>
+              <span>Rekam Manual</span>
+            </button>
+            <button type="button" id="btnStopManual" class="btn-bahaya tersembunyi">
+              <svg class="ikon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216ZM160,88H96a8,8,0,0,0-8,8v64a8,8,0,0,0,8,8h64a8,8,0,0,0,8-8V96A8,8,0,0,0,160,88Zm-8,64H104V104h48Z"/></svg>
+              <span>Hentikan Rekaman</span>
+            </button>
           </div>
         </div>
 
         <div class="baris-audio-meter">
           <div class="meter-item">
             <div class="meter-label">
-              <span>Audio Pemateri / Sistem</span>
+              <span class="label-dengan-ikon">
+                <svg class="ikon ikon-kecil" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M155.51,24.81a8,8,0,0,0-8.42.88L77.25,80H32A16,16,0,0,0,16,96v64a16,16,0,0,0,16,16H77.25l69.84,54.31A8,8,0,0,0,160,224V32A8,8,0,0,0,155.51,24.81ZM32,96H72v64H32ZM144,207.64,88,164.09V91.91l56-43.55Zm54-106.08a40,40,0,0,1,0,52.88,8,8,0,0,1-12-10.58,24,24,0,0,0,0-31.72,8,8,0,0,1,12-10.58ZM248,128a79.9,79.9,0,0,1-20.37,53.34,8,8,0,0,1-11.92-10.67,64,64,0,0,0,0-85.33,8,8,0,1,1,11.92-10.67A79.83,79.83,0,0,1,248,128Z"/></svg>
+                <span>Audio Pemateri</span>
+              </span>
               <span id="namaPerangkatAktif" class="teks-sekunder">Otomatis</span>
             </div>
             <div class="meter-track"><div id="barLoopback" class="meter-fill"></div></div>
           </div>
           <div class="meter-item">
             <div class="meter-label">
-              <span>Suara Mikrofon Anda</span>
+              <span class="label-dengan-ikon">
+                <svg class="ikon ikon-kecil" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,176a48.05,48.05,0,0,0,48-48V64a48,48,0,0,0-96,0v64A48.05,48.05,0,0,0,128,176ZM96,64a32,32,0,0,1,64,0v64a32,32,0,0,1-64,0Zm40,143.6V240a8,8,0,0,1-16,0V207.6A80.11,80.11,0,0,1,48,128a8,8,0,0,1,16,0,64,64,0,0,0,128,0,8,8,0,0,1,16,0A80.11,80.11,0,0,1,136,207.6Z"/></svg>
+                <span>Mikrofon Anda</span>
+              </span>
               <span id="statusMicLabel" class="teks-sekunder">Mati</span>
             </div>
             <div class="meter-track"><div id="barMic" class="meter-fill meter-mic"></div></div>
@@ -66,93 +94,99 @@
         </div>
 
         <div id="peringatanHening" class="banner-peringatan tersembunyi" role="alert">
-          Belum ada suara audio yang masuk selama 90 detik. Jika Anda memakai headset atau TWS Bluetooth, pilih perangkat outputnya di tab Pengaturan lalu klik Tes Audio.
+          <svg class="ikon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm-8-80V80a8,8,0,0,1,16,0v56a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,172Z"/></svg>
+          <span>Belum ada audio masuk selama 90 detik. Jika memakai headset atau TWS Bluetooth, pilih perangkat outputnya di Pengaturan lalu klik Tes Audio.</span>
         </div>
       </div>
 
       <div class="grid-live">
         <div class="kolom-kiri">
-          <article class="kartu">
+          <article class="kartu kartu-sekunder">
             <div class="kepala-kartu">
-              <h3>Sorotan Info Penting & Tugas</h3>
+              <h3>Info Penting &amp; Tugas</h3>
               <span id="jumlahAlert" class="lencana">0</span>
             </div>
             <div id="daftarAlertLive" class="daftar-kosong">
-              Belum ada tugas, deadline, atau pengumuman penting yang terdeteksi.
+              Memuat sorotan info penting...
             </div>
           </article>
 
-          <article class="kartu">
+          <article class="kartu kartu-sekunder">
             <div class="kepala-kartu">
               <h3>Live Catch-up (Per ~3 Menit)</h3>
             </div>
             <div id="daftarCatchupLive" class="daftar-kosong">
-              Ringkasan berjalan akan muncul otomatis setiap beberapa menit setelah pembicaraan terekam.
+              Memuat ringkasan berjalan...
             </div>
           </article>
         </div>
 
-        <article class="kartu kolom-kanan">
+        <article class="kartu kartu-baca kolom-kanan">
           <div class="kepala-kartu">
             <h3>Transkrip Live</h3>
-            <div class="cari-inline">
+            <div class="cari-inline input-ikon-wrap">
               <label for="inputCariLive" class="sr-only">Cari transkrip live</label>
-              <input type="search" id="inputCariLive" placeholder="Cari kata atau nama pembicara...">
+              <svg class="ikon ikon-cari" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/></svg>
+              <input type="search" id="inputCariLive" placeholder="Cari kata atau pembicara...">
             </div>
           </div>
           <div id="daftarTranskripLive" class="daftar-transkrip daftar-kosong">
-            Transkrip kata per kata beserta nama pembicara akan tampil di sini saat meeting berjalan.
+            Memuat transkrip live...
           </div>
         </article>
       </div>
     </section>
 
-    <!-- Tab 2: Arsip Notulen -->
     <section id="panel-arsip" class="panel-tab" role="tabpanel" aria-labelledby="tabArsipBtn">
       <div class="grid-arsip">
-        <aside class="kartu daftar-sesi-panel">
+        <aside class="kartu kartu-sekunder daftar-sesi-panel">
           <div class="kepala-kartu">
             <h2>Riwayat Meeting</h2>
           </div>
-          <div class="cari-blok">
+          <div class="cari-blok input-ikon-wrap">
             <label for="inputCariArsip" class="sr-only">Cari riwayat notulen</label>
-            <input type="search" id="inputCariArsip" placeholder="Cari judul atau isi materi...">
+            <svg class="ikon ikon-cari" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/></svg>
+            <input type="search" id="inputCariArsip" placeholder="Cari judul atau materi...">
           </div>
           <div id="daftarSesiArsip" class="daftar-sesi-list">
             <p class="teks-sekunder">Memuat riwayat notulen...</p>
           </div>
         </aside>
 
-        <article class="kartu detail-sesi-panel" id="detailArsipContainer">
-          <div class="daftar-kosong">Pilih salah satu meeting di sebelah kiri untuk membaca rangkuman lengkapnya.</div>
+        <article class="kartu kartu-baca detail-sesi-panel" id="detailArsipContainer">
+          <div class="daftar-kosong">Pilih salah satu meeting di daftar untuk membaca rangkuman lengkapnya.</div>
         </article>
       </div>
     </section>
 
-    <!-- Tab 3: Pengaturan & Panduan Setup -->
     <section id="panel-pengaturan" class="panel-tab" role="tabpanel" aria-labelledby="tabPengaturanBtn">
       <div class="grid-pengaturan">
-        <form id="formPengaturan" class="kartu">
+        <form id="formPengaturan" class="kartu kartu-utama">
           <div class="kepala-kartu">
-            <h2>Konfigurasi Layanan & Audio</h2>
-            <div id="statusKesiapanWrap" class="status-kesiapan"></div>
+            <div>
+              <h2>Pengaturan Layanan</h2>
+              <p class="subjudul-sesi">API key, integrasi Google Docs, dan perangkat audio lokal.</p>
+            </div>
+            <div id="statusKesiapanWrap" class="status-kesiapan">
+              <span class="lencana">Memuat status...</span>
+            </div>
           </div>
 
           <div class="grup-form">
-            <h3>1. Kunci API Gratis (Groq & Gemini)</h3>
-            <label for="setGroqKey">Groq API Key (Untuk Transkrip & Live Catch-up)</label>
+            <h3>1. Kunci API Gratis</h3>
+            <label for="setGroqKey">Groq API Key (Transkrip &amp; Live Catch-up)</label>
             <div class="baris-input-aksi">
               <input type="password" id="setGroqKey" autocomplete="off" placeholder="Tempel gsk_... dari console.groq.com">
               <button type="button" id="btnTesGroq" class="btn-sekunder">Tes Groq</button>
             </div>
-            <p id="hasilTesGroq" class="teks-status-tes"></p>
+            <p id="hasilTesGroq" class="teks-status-tes" role="status"></p>
 
-            <label for="setGeminiKey">Gemini API Key (Untuk Rangkuman Final Utuh)</label>
+            <label for="setGeminiKey">Gemini API Key (Rangkuman Final)</label>
             <div class="baris-input-aksi">
               <input type="password" id="setGeminiKey" autocomplete="off" placeholder="Tempel AIza... dari aistudio.google.com">
               <button type="button" id="btnTesGemini" class="btn-sekunder">Tes Gemini</button>
             </div>
-            <p id="hasilTesGemini" class="teks-status-tes"></p>
+            <p id="hasilTesGemini" class="teks-status-tes" role="status"></p>
           </div>
 
           <div class="grup-form">
@@ -161,18 +195,18 @@
             <input type="url" id="setGdocsUrl" placeholder="https://script.google.com/macros/s/.../exec">
 
             <label for="setGdocsSecret">Secret Token Google Docs</label>
-            <input type="text" id="setGdocsSecret" placeholder="Otomatis terisi saat pertama kali jalan">
+            <input type="text" id="setGdocsSecret" placeholder="Terisi otomatis saat pertama kali jalan">
 
             <div class="baris-tombol-kecil">
               <button type="button" id="btnTesGdocs" class="btn-sekunder">Tes Koneksi</button>
               <button type="button" id="btnTesBuatGdoc" class="btn-sekunder">Tes Buat 1 Dokumen</button>
             </div>
-            <p id="hasilTesGdocs" class="teks-status-tes"></p>
+            <p id="hasilTesGdocs" class="teks-status-tes" role="status"></p>
           </div>
 
           <div class="grup-form">
-            <h3>3. Perangkat Audio & Preferensi</h3>
-            <label for="setNamaPengguna">Nama Anda (Label saat diskusi di Mic)</label>
+            <h3>3. Audio &amp; Preferensi</h3>
+            <label for="setNamaPengguna">Nama Anda (Label Pembicara di Mic)</label>
             <input type="text" id="setNamaPengguna" placeholder="Nama Anda">
 
             <div class="baris-dua-kolom">
@@ -204,12 +238,15 @@
             <label for="setOutputAudio">Perangkat Output Audio (Speaker / Headset / TWS)</label>
             <div class="baris-input-aksi">
               <select id="setOutputAudio">
-                <option value="auto">Otomatis (Ikuti Speaker / Headset / TWS aktif)</option>
+                <option value="auto">Otomatis (Ikuti perangkat aktif)</option>
               </select>
-              <button type="button" id="btnMuatPerangkat" class="btn-sekunder">Refresh Audio</button>
+              <button type="button" id="btnMuatPerangkat" class="btn-sekunder">
+                <svg class="ikon ikon-kecil" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,0,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"/></svg>
+                <span>Refresh</span>
+              </button>
               <button type="button" id="btnTesAudio" class="btn-sekunder">Tes Audio 3 Detik</button>
             </div>
-            <p id="hasilTesAudio" class="teks-status-tes"></p>
+            <p id="hasilTesAudio" class="teks-status-tes" role="status"></p>
 
             <label for="setMicAudio">Perangkat Mikrofon</label>
             <select id="setMicAudio">
@@ -218,11 +255,11 @@
 
             <label class="checkbox-baris">
               <input type="checkbox" id="setHapusAudio">
-              <span>Hapus file MP3 sementara otomatis setelah rangkuman final selesai</span>
+              <span>Hapus file MP3 sementara setelah rangkuman final selesai</span>
             </label>
 
-            <div class="baris-tombol-kecil" style="margin-top:14px;">
-              <span id="statusPairingExt" class="teks-sekunder">Pairing Extension Chrome: Belum terhubung</span>
+            <div class="baris-tombol-kecil baris-pairing">
+              <span id="statusPairingExt" class="teks-sekunder">Pairing Extension Chrome: Menunggu koneksi</span>
               <button type="button" id="btnResetExt" class="btn-sekunder">Reset Pairing Extension</button>
             </div>
           </div>
@@ -233,27 +270,30 @@
           </div>
         </form>
 
-        <aside class="kartu panduan-panel">
+        <aside class="kartu kartu-sekunder panduan-panel">
           <h2>Panduan Setup 1 Kali</h2>
           <ol class="daftar-panduan">
             <li>
-              <strong>Ambil Groq API Key Gratis:</strong> Buat akun di <code>console.groq.com/keys</code>, klik Create API Key, tempel ke kolom Groq API Key.
+              <strong>Groq API Key:</strong> Buat API key gratis di <code>console.groq.com/keys</code>, tempel ke kolom Groq lalu klik Tes Groq.
             </li>
             <li>
-              <strong>Ambil Gemini API Key Gratis:</strong> Buka <code>aistudio.google.com/app/api-keys</code>, buat API key, tempel ke kolom Gemini API Key.
+              <strong>Gemini API Key:</strong> Buat API key gratis di <code>aistudio.google.com/app/api-keys</code>, tempel ke kolom Gemini lalu klik Tes Gemini.
             </li>
             <li>
-              <strong>Pasang Google Docs Exporter:</strong> Buka <code>script.google.com</code>, buat New Project, klik tombol salin di bawah untuk menyalin kode <code>Code.gs</code> (sudah berisi Secret Token Anda), tempel lalu klik <strong>Deploy &gt; New deployment &gt; Web app</strong> (Execute as: <em>Me</em>, Who has access: <em>Anyone</em>). Tempel URL <code>/exec</code> ke kolom Google Docs.
-              <div class="baris-tombol-kecil" style="margin-top:8px;">
-                <button type="button" id="btnSalinAppsScript" class="btn-sekunder">Salin Kode Code.gs</button>
-                <span id="statusSalinScript" class="teks-status-tes"></span>
+              <strong>Google Docs Exporter:</strong> Salin kode <code>Code.gs</code> di bawah ke <code>script.google.com</code>, lalu pilih <strong>Deploy, New deployment, Web app</strong> (Execute as: <em>Me</em>, Access: <em>Anyone</em>) dan tempel URL <code>/exec</code> ke kolom Google Docs.
+              <div class="baris-tombol-kecil baris-aksi-panduan">
+                <button type="button" id="btnSalinAppsScript" class="btn-sekunder">
+                  <svg class="ikon ikon-kecil" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z"/></svg>
+                  <span>Salin Kode Code.gs</span>
+                </button>
+                <span id="statusSalinScript" class="teks-status-tes" role="status"></span>
               </div>
             </li>
             <li>
-              <strong>Pasang Mini Chrome Extension:</strong> Buka <code>chrome://extensions</code>, aktifkan <em>Developer mode</em>, klik <em>Load unpacked</em>, lalu pilih folder <code>extension</code> di dalam direktori project ini.
+              <strong>Chrome Extension:</strong> Buka <code>chrome://extensions</code>, aktifkan <em>Developer mode</em>, klik <em>Load unpacked</em>, lalu pilih folder <code>extension</code>.
             </li>
             <li>
-              <strong>Aktifkan Auto-Start Windows:</strong> Jalankan sekali file <code>scripts\install_autostart.ps1</code> lewat PowerShell agar layanan jalan otomatis setiap laptop dinyalakan.
+              <strong>Auto-Start Windows:</strong> Jalankan sekali <code>scripts\install_autostart.ps1</code> lewat PowerShell agar layanan berjalan otomatis saat laptop dinyalakan.
             </li>
           </ol>
         </aside>
@@ -262,13 +302,19 @@
   </main>
 
   <footer class="footer-app">
-    Notulen GMeet Otomatis | Copyright (c) 2026 M. Rafly Saputra (MIT License)
+    <span>Notulen GMeet Otomatis</span>
+    <span>Copyright (c) 2026 M. Rafly Saputra (MIT License)</span>
   </footer>
 
-  <dialog id="modalManual" class="modal-dialog">
+  <dialog id="modalManual" class="modal-dialog" aria-labelledby="judulModalManual">
     <form method="dialog" id="formModalManual" class="modal-isi">
-      <h3>Mulai Rekaman Manual</h3>
-      <p class="teks-sekunder">Cocok untuk Zoom, Discord, atau menonton rekaman video kuliah.</p>
+      <div class="modal-kepala">
+        <h3 id="judulModalManual">Mulai Rekaman Manual</h3>
+        <button type="button" id="btnTutupModalManual" class="btn-ikon-tutup" aria-label="Tutup dialog">
+          <svg class="ikon ikon-kecil" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg>
+        </button>
+      </div>
+      <p class="teks-sekunder">Cocok untuk Zoom, Discord, Microsoft Teams, atau video kuliah.</p>
       <label for="inputJudulManual">Judul Sesi</label>
       <input type="text" id="inputJudulManual" placeholder="Contoh: Kuliah Sistem Operasi Pertemuan 5">
       <div class="modal-aksi">
