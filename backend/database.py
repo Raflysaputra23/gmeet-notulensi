@@ -122,6 +122,20 @@ class DatabaseNotulen:
                     dibuat_pada TEXT NOT NULL,
                     FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS qa_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    pertanyaan TEXT NOT NULL,
+                    jawaban TEXT NOT NULL,
+                    sumber_model TEXT NOT NULL,
+                    rujukan_json TEXT DEFAULT '[]',
+                    dibuat_pada TEXT NOT NULL,
+                    FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_qa_sesi
+                    ON qa_history(session_id, id);
                 """
             )
             self._conn.commit()
@@ -516,3 +530,81 @@ class DatabaseNotulen:
                 )
             self._conn.commit()
             return sesiTertunda
+
+    def ambilTranskripRentangTerakhir(
+        self, sessionId: str, jendelaMs: int
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            barisMaks = self._conn.execute(
+                "SELECT MAX(selesai_ms) AS maks_ms FROM transcript_segments WHERE session_id = ?",
+                (sessionId,),
+            ).fetchone()
+            maksMs = barisMaks["maks_ms"] if barisMaks else None
+            if maksMs is None:
+                return []
+            batasMs = max(0, int(maksMs) - max(1000, int(jendelaMs)))
+            baris = self._conn.execute(
+                """
+                SELECT * FROM transcript_segments
+                WHERE session_id = ? AND selesai_ms >= ?
+                ORDER BY mulai_ms ASC, id ASC
+                """,
+                (sessionId, batasMs),
+            ).fetchall()
+            return [dict(item) for item in baris]
+
+    def tambahRiwayatTanya(
+        self,
+        sessionId: str,
+        pertanyaan: str,
+        jawaban: str,
+        sumberModel: str,
+        rujukanList: list[dict[str, str]],
+    ) -> dict[str, Any]:
+        dibuatPada = waktuSekarangIso()
+        rujukanJson = json.dumps(rujukanList, ensure_ascii=False)
+        with self._lock:
+            kursor = self._conn.execute(
+                """
+                INSERT INTO qa_history (
+                    session_id, pertanyaan, jawaban, sumber_model, rujukan_json, dibuat_pada
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (sessionId, pertanyaan, jawaban, sumberModel, rujukanJson, dibuatPada),
+            )
+            self._conn.commit()
+            return {
+                "id": int(kursor.lastrowid),
+                "session_id": sessionId,
+                "pertanyaan": pertanyaan,
+                "jawaban": jawaban,
+                "sumber_model": sumberModel,
+                "rujukan": rujukanList,
+                "dibuat_pada": dibuatPada,
+            }
+
+    def ambilRiwayatTanya(self, sessionId: str) -> list[dict[str, Any]]:
+        with self._lock:
+            baris = self._conn.execute(
+                "SELECT * FROM qa_history WHERE session_id = ? ORDER BY id ASC",
+                (sessionId,),
+            ).fetchall()
+            hasil: list[dict[str, Any]] = []
+            for item in baris:
+                data = dict(item)
+                try:
+                    rujukan = json.loads(data.pop("rujukan_json", "[]") or "[]")
+                    data["rujukan"] = rujukan if isinstance(rujukan, list) else []
+                except json.JSONDecodeError:
+                    data["rujukan"] = []
+                hasil.append(data)
+            return hasil
+
+    def hapusRiwayatTanya(self, sessionId: str) -> int:
+        with self._lock:
+            kursor = self._conn.execute(
+                "DELETE FROM qa_history WHERE session_id = ?",
+                (sessionId,),
+            )
+            self._conn.commit()
+            return int(kursor.rowcount)

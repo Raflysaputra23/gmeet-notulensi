@@ -618,6 +618,13 @@ select {
   min-width: 0;
 }
 
+.kolom-kanan {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
 .kepala-kartu {
   display: flex;
   justify-content: space-between;
@@ -688,6 +695,167 @@ select {
   margin: 0;
   padding-left: 18px;
   font-size: 0.89rem;
+}
+
+.baris-catchup-instan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.label-catchup-instan {
+  font-family: var(--font-judul);
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--aksen);
+}
+
+.grup-tombol-catchup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.btn-kecil {
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 0.82rem;
+}
+
+.kotak-catchup-instan {
+  padding: 12px 14px;
+  margin: 8px 0 12px;
+  border-radius: var(--radius-kontrol);
+  border: 1px solid var(--aksen);
+  background-color: var(--bg-halaman);
+  overflow-wrap: anywhere;
+}
+
+.kepala-catchup-instan {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.kepala-catchup-instan h4 {
+  margin: 0;
+  font-size: 0.94rem;
+}
+
+.kotak-catchup-instan p {
+  margin: 4px 0 8px;
+  font-size: 0.89rem;
+}
+
+.kotak-catchup-instan ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.88rem;
+}
+
+.subblok-catchup-info {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-kontrol);
+  background-color: var(--bg-sorot);
+  color: var(--teks-sorot);
+  font-size: 0.86rem;
+}
+
+.baris-chip-tanya {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.btn-chip-tanya {
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--radius-kontrol);
+  border: 1px solid var(--garis-kontrol);
+  background-color: var(--bg-sub);
+  color: var(--teks-utama);
+  font-size: 0.82rem;
+  font-weight: 500;
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.btn-chip-tanya:hover:not(:disabled) {
+  border-color: var(--aksen);
+  background-color: var(--bg-kartu);
+}
+
+.daftar-qa {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 320px;
+  overflow-y: auto;
+  margin-bottom: 12px;
+}
+
+.item-qa {
+  padding: 12px 13px;
+  border-radius: var(--radius-kontrol);
+  background-color: var(--bg-sub);
+  border: 1px solid var(--garis);
+  overflow-wrap: anywhere;
+}
+
+.qa-pertanyaan {
+  font-family: var(--font-judul);
+  font-weight: 600;
+  font-size: 0.92rem;
+  margin: 0 0 6px;
+}
+
+.qa-jawaban {
+  margin: 0;
+  font-size: 0.89rem;
+  white-space: pre-line;
+}
+
+.qa-rujukan-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 0.82rem;
+  color: var(--teks-sekunder);
+}
+
+.qa-meta {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.form-tanya {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.form-tanya input[type="text"] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.blok-tanya-arsip {
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid var(--garis);
+}
+
+.blok-tanya-arsip h3 {
+  margin: 0;
 }
 
 .daftar-transkrip {
@@ -1226,10 +1394,16 @@ code {
   }
 
   .baris-input-aksi,
-  .cari-inline {
+  .cari-inline,
+  .form-tanya {
     flex-direction: column;
     align-items: stretch;
     max-width: none;
+  }
+
+  .grup-tombol-catchup,
+  .grup-tombol-catchup .btn-kecil {
+    width: 100%;
   }
 
   .detail-aksi .btn-utama,
@@ -1265,6 +1439,7 @@ code {
   .btn-sekunder,
   .btn-bahaya,
   .btn-sesi-item,
+  .btn-chip-tanya,
   .toast-item {
     transition: none;
     animation: none;

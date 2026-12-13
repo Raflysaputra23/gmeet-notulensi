@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from backend.ai_clients import ErrorRateLimit, KlienAI
 from backend.config import KonfigurasiApp
-from backend.database import DatabaseNotulen
+from backend.database import DatabaseNotulen, waktuSekarangIso
 
 
 def formatTimestamp(ms: int) -> str:
@@ -178,6 +178,41 @@ def renderMarkdownNotulen(
         baris.append("- Transkrip kosong.")
 
     return "\n".join(baris).strip() + "\n"
+
+
+def _normalisasiItemCatchup(item: Any, adalahInfo: bool = False) -> str:
+    if isinstance(item, dict):
+        if adalahInfo:
+            isi = str(
+                item.get("isi") or item.get("teks") or item.get("deskripsi") or ""
+            ).strip()
+            kategori = str(item.get("kategori") or "").strip().upper()
+            waktu = str(item.get("waktuLabel") or item.get("waktu") or "").strip()
+            pembicara = str(
+                item.get("namaPembicara") or item.get("pembicara") or ""
+            ).strip()
+            if isi:
+                awalan: list[str] = []
+                if kategori:
+                    awalan.append(f"[{kategori}]")
+                infoMeta = ", ".join(p for p in (waktu, pembicara) if p)
+                if infoMeta:
+                    awalan.append(f"({infoMeta})")
+                return f"{' '.join(awalan)}: {isi}" if awalan else isi
+        else:
+            teks = str(
+                item.get("poin")
+                or item.get("teks")
+                or item.get("isi")
+                or item.get("judul")
+                or ""
+            ).strip()
+            if teks:
+                return teks
+        return " - ".join(
+            str(v).strip() for v in item.values() if isinstance(v, str) and v.strip()
+        )
+    return str(item or "").strip()
 
 
 class PerangkumNotulen:
@@ -419,4 +454,270 @@ class PerangkumNotulen:
             "dataRangkuman": dataRangkuman,
             "markdown": markdownText,
             "pathMarkdown": str(pathMarkdown),
+        }
+
+    def _potongTranskripUntukGroq(
+        self, barisTranskrip: list[str], pertanyaan: str, maksKarakter: int = 22000
+    ) -> str:
+        gabungPenuh = "\n".join(barisTranskrip)
+        if len(gabungPenuh) <= maksKarakter:
+            return gabungPenuh
+
+        kataKunci = {
+            kata for kata in re.findall(r"[a-zA-Z0-9]{3,}", pertanyaan.lower())
+        }
+        indeksTerpilih: set[int] = set()
+        totalKarakter = 0
+
+        # prioritaskan baris yang cocok dengan kata kunci pertanyaan
+        for idx, baris in enumerate(barisTranskrip):
+            barisLower = baris.lower()
+            if any(k in barisLower for k in kataKunci):
+                indeksTerpilih.add(idx)
+                totalKarakter += len(baris) + 1
+                if totalKarakter >= maksKarakter:
+                    break
+
+        # lengkapi sisa anggaran karakter dengan segmen terbaru
+        for idx in range(len(barisTranskrip) - 1, -1, -1):
+            if idx in indeksTerpilih:
+                continue
+            panjang = len(barisTranskrip[idx]) + 1
+            if totalKarakter + panjang > maksKarakter:
+                continue
+            indeksTerpilih.add(idx)
+            totalKarakter += panjang
+
+        if not indeksTerpilih:
+            indeksTerpilih.add(len(barisTranskrip) - 1)
+        return "\n".join(barisTranskrip[idx] for idx in sorted(indeksTerpilih))
+
+    async def _panggilTanyaLlm(
+        self,
+        systemPrompt: str,
+        userPromptPenuh: str,
+        userPromptRingkas: str,
+        batasKarakterGroq: int = 26000,
+    ) -> tuple[str, str]:
+        if len(userPromptPenuh) <= batasKarakterGroq:
+            try:
+                teks = await self._klienAI.panggilGroqChat(
+                    systemPrompt, userPromptPenuh, jsonMode=True, temperature=0.15
+                )
+                return teks, "Groq"
+            except Exception:
+                teks = await self._klienAI.panggilGemini(
+                    systemPrompt, userPromptPenuh, jsonMode=True, temperature=0.15
+                )
+                return teks, "Gemini"
+
+        try:
+            teks = await self._klienAI.panggilGemini(
+                systemPrompt, userPromptPenuh, jsonMode=True, temperature=0.15
+            )
+            return teks, "Gemini"
+        except Exception:
+            teks = await self._klienAI.panggilGroqChat(
+                systemPrompt, userPromptRingkas, jsonMode=True, temperature=0.15
+            )
+            return teks, "Groq"
+
+    async def tanyaNotulen(self, sessionId: str, pertanyaan: str) -> dict[str, Any]:
+        pertanyaanBersih = str(pertanyaan or "").strip()
+        if not pertanyaanBersih:
+            raise ValueError("Pertanyaan tidak boleh kosong.")
+        if len(pertanyaanBersih) > 600:
+            raise ValueError("Pertanyaan maksimal 600 karakter.")
+
+        sesi = self._db.ambilSesi(sessionId)
+        if not sesi:
+            raise ValueError("Sesi tidak ditemukan.")
+
+        daftarSegmen = self._db.ambilTranskripSesi(sessionId)
+        if not daftarSegmen:
+            raise ValueError(
+                "Belum ada transkrip yang terekam pada sesi ini untuk ditanyakan."
+            )
+
+        barisTranskrip = [
+            f"[{formatTimestamp(int(s['mulai_ms']))}] {s['nama_pembicara']}: {s['teks']}"
+            for s in daftarSegmen
+        ]
+        transkripPenuh = "\n".join(barisTranskrip)
+        transkripRingkas = self._potongTranskripUntukGroq(
+            barisTranskrip, pertanyaanBersih
+        )
+
+        ringkasanSingkat = ""
+        try:
+            dataFinal = json.loads(sesi.get("rangkuman_final_json") or "{}")
+            ringkasanSingkat = str(dataFinal.get("ringkasanSingkat") or "").strip()
+        except json.JSONDecodeError:
+            ringkasanSingkat = ""
+
+        riwayatLama = self._db.ambilRiwayatTanya(sessionId)[-4:]
+        teksRiwayat = "\n".join(
+            f"- Tanya: {item['pertanyaan']}\n  Jawab: {item['jawaban']}"
+            for item in riwayatLama
+        )
+
+        systemPrompt = (
+            "Anda adalah asisten notulen berbahasa Indonesia yang akurat dan jujur. "
+            "Jawab pertanyaan pengguna HANYA berdasarkan transkrip rapat/kuliah yang diberikan. "
+            "JANGAN mengarang fakta, angka, atau jadwal yang tidak tertulis di transkrip. "
+            "Jika pertanyaan tidak dibahas di transkrip, nyatakan dengan jelas bahwa topik tersebut tidak ada dalam transkrip. "
+            "Sertakan rujukan waktu [MM:SS] dan nama pembicara yang relevan bila ada. "
+            "Keluarkan HANYA objek JSON valid dengan format persis: "
+            '{"jawaban": "Jawaban ringkas dan jelas berbahasa Indonesia", '
+            '"rujukan": [{"waktu": "MM:SS", "pembicara": "Nama", "kutipan": "potongan bukti singkat"}]}'
+        )
+
+        def susunPrompt(isiTranskrip: str) -> str:
+            bagian = [f"Judul Sesi: {sesi['judul']}"]
+            if ringkasanSingkat:
+                bagian.append(f"Ringkasan Awal: {ringkasanSingkat}")
+            if teksRiwayat:
+                bagian.append(f"Riwayat Tanya Sebelumnya:\n{teksRiwayat}")
+            bagian.append(f"Transkrip:\n{isiTranskrip}")
+            bagian.append(f"Pertanyaan Pengguna: {pertanyaanBersih}")
+            return "\n\n".join(bagian)
+
+        mentah, sumberModel = await self._panggilTanyaLlm(
+            systemPrompt,
+            susunPrompt(transkripPenuh),
+            susunPrompt(transkripRingkas),
+        )
+
+        try:
+            parsed = ekstrakJsonDariTeks(mentah)
+        except ValueError:
+            parsed = {"jawaban": mentah.strip(), "rujukan": []}
+
+        jawaban = str(parsed.get("jawaban") or "").strip() or mentah.strip()
+        rujukanList: list[dict[str, str]] = []
+        for item in parsed.get("rujukan") or []:
+            if not isinstance(item, dict):
+                continue
+            kutipan = str(item.get("kutipan") or "").strip()
+            waktu = str(item.get("waktu") or "").strip() or "00:00"
+            pembicara = str(item.get("pembicara") or "").strip() or "Pembicara"
+            if kutipan or item.get("waktu"):
+                rujukanList.append(
+                    {
+                        "waktu": waktu[:20],
+                        "pembicara": pembicara[:80],
+                        "kutipan": kutipan[:220],
+                    }
+                )
+            if len(rujukanList) >= 5:
+                break
+
+        return self._db.tambahRiwayatTanya(
+            sessionId=sessionId,
+            pertanyaan=pertanyaanBersih,
+            jawaban=jawaban,
+            sumberModel=sumberModel,
+            rujukanList=rujukanList,
+        )
+
+    async def buatCatchupInstan(
+        self, sessionId: str, menit: int = 5
+    ) -> dict[str, Any]:
+        menitAman = max(1, min(30, int(menit)))
+        sesi = self._db.ambilSesi(sessionId)
+        if not sesi:
+            raise ValueError("Sesi tidak ditemukan.")
+
+        segmenRentang = self._db.ambilTranskripRentangTerakhir(
+            sessionId, menitAman * 60 * 1000
+        )
+        if not segmenRentang:
+            return {
+                "ok": False,
+                "adaTranskrip": False,
+                "menit": menitAman,
+                "rentangWaktu": "-",
+                "topik": "",
+                "ringkasanSingkat": "",
+                "poinUtama": [],
+                "infoPenting": [],
+                "pesan": f"Belum ada ucapan yang tertranskrip dalam {menitAman} menit terakhir.",
+            }
+
+        waktuMulai = formatTimestamp(int(segmenRentang[0]["mulai_ms"]))
+        waktuSelesai = formatTimestamp(int(segmenRentang[-1]["selesai_ms"]))
+        rentangWaktu = f"{waktuMulai} - {waktuSelesai}"
+        barisTranskrip = [
+            f"[{formatTimestamp(int(s['mulai_ms']))}] {s['nama_pembicara']}: {s['teks']}"
+            for s in segmenRentang
+        ]
+        transkripPenuh = "\n".join(barisTranskrip)
+        transkripRingkas = self._potongTranskripUntukGroq(
+            barisTranskrip, "", maksKarakter=22000
+        )
+
+        systemPrompt = (
+            "Anda adalah notulis live meeting berbahasa Indonesia. "
+            "Pengguna baru saja meninggalkan layar sebentar dan ingin langsung paham apa yang dibahas barusan. "
+            "Buat ringkasan instan yang padat, runtut, dan akurat HANYA dari potongan transkrip berikut. "
+            "JANGAN mengarang fakta atau tugas. Sertakan nama pembicara bila relevan. "
+            "Keluarkan HANYA objek JSON valid dengan format persis: "
+            '{"topik": "judul singkat pembahasan", '
+            '"ringkasanSingkat": "1-2 kalimat inti yang terjadi barusan", '
+            '"poinUtama": ["poin penting 1", "poin penting 2"], '
+            '"infoPenting": ["tugas atau pengumuman jika ada"]}'
+        )
+        def susunPrompt(isi: str) -> str:
+            return (
+                f"Judul Sesi: {sesi['judul']}\n"
+                f"Jendela Waktu: {menitAman} menit terakhir ({rentangWaktu})\n\n"
+                f"Transkrip:\n{isi}"
+            )
+
+        mentah, _sumber = await self._panggilTanyaLlm(
+            systemPrompt,
+            susunPrompt(transkripPenuh),
+            susunPrompt(transkripRingkas),
+            batasKarakterGroq=24000,
+        )
+        try:
+            parsed = ekstrakJsonDariTeks(mentah)
+        except ValueError:
+            parsed = {
+                "topik": f"Ringkasan {menitAman} Menit Terakhir",
+                "ringkasanSingkat": mentah.strip(),
+                "poinUtama": [],
+                "infoPenting": [],
+            }
+
+        topik = str(parsed.get("topik") or f"Ringkasan {menitAman} Menit Terakhir").strip()
+        ringkasanSingkat = str(parsed.get("ringkasanSingkat") or "").strip()
+        poinUtama = [
+            teks
+            for teks in (
+                _normalisasiItemCatchup(p, adalahInfo=False)
+                for p in (parsed.get("poinUtama") or [])
+            )
+            if teks
+        ]
+        infoPenting = [
+            teks
+            for teks in (
+                _normalisasiItemCatchup(i, adalahInfo=True)
+                for i in (parsed.get("infoPenting") or [])
+            )
+            if teks
+        ]
+
+        return {
+            "ok": True,
+            "adaTranskrip": True,
+            "menit": menitAman,
+            "rentangWaktu": rentangWaktu,
+            "jumlahSegmen": len(segmenRentang),
+            "topik": topik,
+            "ringkasanSingkat": ringkasanSingkat,
+            "poinUtama": poinUtama,
+            "infoPenting": infoPenting,
+            "dibuatPada": waktuSekarangIso(),
         }

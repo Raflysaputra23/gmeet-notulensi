@@ -204,3 +204,202 @@ async def test_map_reduce_groq_fallback_retry_429(dbUji, configUji, tmp_path: Pa
 
     assert state["groqCalls"] == 3
     assert "konsensus Raft" in hasil["markdown"]
+
+
+@pytest.mark.asyncio
+async def test_tanya_notulen_routing_multi_turn_dan_catchup_instan(dbUji, configUji, tmp_path: Path):
+    dbUji.buatSesi("sesi-fitur", "Kuliah Kubernetes", "gmeet")
+    c1 = dbUji.tambahChunk("sesi-fitur", 1, "loopback", "a.mp3", 0, 650000, status="done")
+
+    # sesi kosong harus menolak tanyaNotulen & buatCatchupInstan mengembalikan adaTranskrip False
+    dbUji.buatSesi("sesi-kosong", "Sesi Kosong", "manual")
+    with pytest.raises(ValueError, match="Belum ada transkrip"):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200))) as hc:
+            pKosong = PerangkumNotulen(dbUji, KlienAI(lambda: configUji, httpClient=hc), lambda: configUji, tmp_path / "n0")
+            await pKosong.tanyaNotulen("sesi-kosong", "Apa bahasannya?")
+
+    dbUji.tambahSegmenTranskrip(
+        "sesi-fitur",
+        c1,
+        [
+            {"mulai_ms": 15000, "selesai_ms": 25000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Deployment Kubernetes mengatur replika Pod."},
+            {"mulai_ms": 580000, "selesai_ms": 600000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Tugas dikumpulkan hari Rabu jam 20.00 melalui portal."},
+        ],
+    )
+
+    panggilan: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        body = json.loads(request.content.decode("utf-8"))
+        panggilan.append({"url": url, "body": body})
+        if "api.groq.com" in url:
+            pesanUser = body["messages"][-1]["content"]
+            if "Jendela Waktu:" in pesanUser:
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "topik": "Info Tugas Kubernetes",
+                                            "ringkasanSingkat": "Dosen mengumumkan jadwal pengumpulan tugas.",
+                                            "poinUtama": ["Tugas dikumpulkan Rabu 20.00 di portal."],
+                                            "infoPenting": ["Deadline tugas Rabu jam 20.00"],
+                                        }
+                                    )
+                                }
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "jawaban": "Tugas dikumpulkan Rabu jam 20.00 melalui portal.",
+                                        "rujukan": [
+                                            {
+                                                "waktu": "09:40",
+                                                "pembicara": "Dosen",
+                                                "kutipan": "Tugas dikumpulkan hari Rabu jam 20.00",
+                                            }
+                                        ],
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "jawaban": "Jawaban dari Gemini untuk transkrip panjang.",
+                                            "rujukan": [],
+                                        }
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as httpClient:
+        klien = KlienAI(lambda: configUji, httpClient=httpClient)
+        perangkum = PerangkumNotulen(dbUji, klien, lambda: configUji, tmp_path / "notes")
+
+        kosongCatchup = await perangkum.buatCatchupInstan("sesi-kosong", menit=5)
+        assert kosongCatchup["ok"] is False
+        assert kosongCatchup["adaTranskrip"] is False
+
+        catchup5 = await perangkum.buatCatchupInstan("sesi-fitur", menit=5)
+        assert catchup5["ok"] is True
+        assert catchup5["menit"] == 5
+        assert catchup5["jumlahSegmen"] == 1
+        assert "Info Tugas" in catchup5["topik"]
+        # pastikan catchup instan tidak mencemari live_summaries maupun important_alerts
+        assert dbUji.ambilLiveSummaries("sesi-fitur") == []
+        assert dbUji.ambilImportantAlerts("sesi-fitur") == []
+
+        qa1 = await perangkum.tanyaNotulen("sesi-fitur", "Kapan deadline tugasnya?")
+        assert qa1["sumber_model"] == "Groq"
+        assert "Rabu" in qa1["jawaban"]
+        assert qa1["rujukan"][0]["waktu"] == "09:40"
+
+        # tanya kedua harus membawa riwayat sebelumnya dalam prompt
+        await perangkum.tanyaNotulen("sesi-fitur", "Dikumpulkan lewat apa?")
+        promptKedua = panggilan[-1]["body"]["messages"][-1]["content"]
+        assert "Kapan deadline tugasnya?" in promptKedua
+
+        # transkrip sangat panjang (>26000 char) harus mengutamakan Gemini
+        dbUji.buatSesi("sesi-panjang", "Kuliah 3 Jam", "gmeet")
+        c2 = dbUji.tambahChunk("sesi-panjang", 1, "loopback", "b.mp3", 0, 90000, status="done")
+        dbUji.tambahSegmenTranskrip(
+            "sesi-panjang",
+            c2,
+            [{"mulai_ms": 1000, "selesai_ms": 5000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Materi sangat panjang " * 1400}],
+        )
+        qaPanjang = await perangkum.tanyaNotulen("sesi-panjang", "Ringkas materi panjang ini")
+        assert qaPanjang["sumber_model"] == "Gemini"
+
+
+@pytest.mark.asyncio
+async def test_buat_catchup_instan_panjang_dan_item_dict(dbUji, configUji, tmp_path: Path):
+    dbUji.buatSesi("sesi-catchup-padat", "Rapat Panjang Padat", "gmeet")
+    c1 = dbUji.tambahChunk("sesi-catchup-padat", 1, "loopback", "a.mp3", 0, 900000, status="done")
+    dbUji.tambahSegmenTranskrip(
+        "sesi-catchup-padat",
+        c1,
+        [
+            {"mulai_ms": 1000, "selesai_ms": 20000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Detail panjang topik awal " * 1200},
+            {"mulai_ms": 700000, "selesai_ms": 720000, "nama_pembicara": "Budi", "sumber_audio": "loopback", "teks": "Deadline revisi UI pada hari Senin sore."},
+        ],
+    )
+
+    panggilan: list[dict] = []
+
+    def handlerPadat(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        body = json.loads(request.content.decode("utf-8"))
+        panggilan.append({"url": url, "body": body})
+        if "generativelanguage.googleapis.com" in url:
+            # simulasikan Gemini sementara unavailable agar fallback Groq potongan <= 22k juga teruji
+            return httpx.Response(503, json={"error": "overloaded"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "topik": "Finalisasi UI",
+                                    "ringkasanSingkat": "Tim menyepakati jadwal revisi UI.",
+                                    "poinUtama": [{"poin": "Revisi UI difinalkan sebelum Senin."}],
+                                    "infoPenting": [
+                                        {
+                                            "kategori": "deadline",
+                                            "waktuLabel": "11:40",
+                                            "namaPembicara": "Budi",
+                                            "isi": "Deadline revisi UI Senin sore",
+                                        }
+                                    ],
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handlerPadat)) as httpClient:
+        klien = KlienAI(lambda: configUji, httpClient=httpClient)
+        perangkum = PerangkumNotulen(dbUji, klien, lambda: configUji, tmp_path / "notes")
+        res = await perangkum.buatCatchupInstan("sesi-catchup-padat", menit=15)
+
+    assert len(panggilan) == 2
+    assert "generativelanguage.googleapis.com" in panggilan[0]["url"]
+    assert "api.groq.com" in panggilan[1]["url"]
+    assert len(panggilan[1]["body"]["messages"][-1]["content"]) <= 23000
+    assert res["ok"] is True
+    assert res["poinUtama"] == ["Revisi UI difinalkan sebelum Senin."]
+    assert len(res["infoPenting"]) == 1
+    assert "{" not in res["infoPenting"][0]
+    assert "[DEADLINE]" in res["infoPenting"][0]
+    assert "Deadline revisi UI Senin sore" in res["infoPenting"][0]

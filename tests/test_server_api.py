@@ -304,3 +304,164 @@ def test_endpoint_audio_devices_dan_audio_test_aman(tmp_path: Path, monkeypatch)
         assert "rekaman berlangsung" in tesRekam.json()["pesan"].lower()
 
         client.post("/api/sessions/stop", headers=hdr, json={})
+
+
+def test_api_tanya_notulen_live_dan_arsip_serta_catchup_instan(tmp_path: Path):
+    pathCfg = tmp_path / "data" / "config.json"
+    cfg = KonfigurasiApp(
+        groqApiKey="gsk_uji_9999",
+        geminiApiKey="AIza_uji_8888",
+        localToken="token_rahasia_uji",
+    )
+    simpanKonfigurasi(cfg, pathCfg)
+
+    def aiHandler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.groq.com" in url:
+            body = json.loads(request.content.decode("utf-8"))
+            pesanUser = body["messages"][-1]["content"]
+            if "Jendela Waktu:" in pesanUser:
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "topik": "Diskusi Docker Compose",
+                                            "ringkasanSingkat": "Membahas volume bind dan jaringan container.",
+                                            "poinUtama": ["Gunakan named volume untuk data persisten."],
+                                            "infoPenting": ["Praktikum Docker dikumpulkan Senin"],
+                                        }
+                                    )
+                                }
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "jawaban": "Praktikum Docker dikumpulkan hari Senin.",
+                                        "rujukan": [
+                                            {
+                                                "waktu": "00:10",
+                                                "pembicara": "Pemateri",
+                                                "kutipan": "Praktikum Docker dikumpulkan hari Senin",
+                                            }
+                                        ],
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "ringkasanSingkat": "Ringkasan sesi Docker Compose.",
+                                            "infoPenting": [],
+                                            "topikMateri": [],
+                                            "konsepIstilah": [],
+                                            "diskusiTanyaJawab": [],
+                                            "tindakLanjut": [],
+                                        }
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    httpAi = httpx.AsyncClient(transport=httpx.MockTransport(aiHandler))
+    app = buatApp(
+        pathConfig=pathCfg,
+        pathData=tmp_path / "data",
+        perekamKustom=_MockPerekamServer(),  # type: ignore[arg-type]
+        klienAIKustom=KlienAI(lambda: cfg, httpClient=httpAi),
+        mulaiWorker=False,
+    )
+
+    with TestClient(app) as client:
+        hdr = {"X-Local-Token": "token_rahasia_uji"}
+
+        # tolak akses tanpa token
+        assert client.post("/api/live/catchup-instant", json={"menit": 5}).status_code == 401
+        assert client.post("/api/sessions/sesi-x/ask", json={"pertanyaan": "Apa?"}).status_code == 401
+
+        # saat IDLE, catch-up instan mengembalikan ok False
+        idleRes = client.post("/api/live/catchup-instant", headers=hdr, json={"menit": 5})
+        assert idleRes.status_code == 200
+        assert idleRes.json()["ok"] is False
+
+        # mulai sesi manual & isi transkrip simulasi
+        mulai = client.post("/api/sessions/manual/start", headers=hdr, json={"judul": "Kelas Docker"})
+        assert mulai.status_code == 200
+        sesiId = mulai.json()["sesiId"]
+        chunkId = app.state.db.daftarChunkSesi(sesiId)[0]["id"]
+        app.state.db.tambahSegmenTranskrip(
+            sesiId,
+            chunkId,
+            [
+                {
+                    "mulai_ms": 10000,
+                    "selesai_ms": 22000,
+                    "nama_pembicara": "Pemateri",
+                    "sumber_audio": "loopback",
+                    "teks": "Gunakan named volume agar database tidak hilang dan praktikum Docker dikumpulkan hari Senin.",
+                }
+            ],
+        )
+
+        # catch-up instan saat RECORDING
+        catchRes = client.post("/api/live/catchup-instant", headers=hdr, json={"menit": 10})
+        assert catchRes.status_code == 200
+        assert catchRes.json()["ok"] is True
+        assert "Docker Compose" in catchRes.json()["topik"]
+
+        # tanya saat LIVE & pastikan /api/status memuat qaHistory
+        askLive = client.post(
+            f"/api/sessions/{sesiId}/ask",
+            headers=hdr,
+            json={"pertanyaan": "Kapan praktikum Docker dikumpulkan?"},
+        )
+        assert askLive.status_code == 200
+        assert "Senin" in askLive.json()["item"]["jawaban"]
+        statusLive = client.get("/api/status", headers=hdr).json()
+        assert len(statusLive["qaHistory"]) == 1
+
+        # hentikan sesi lalu cek di detail arsip dan hapus riwayat
+        app.state.db.perbaruiChunk(chunkId, status="done")
+        stopRes = client.post("/api/sessions/stop", headers=hdr, json={})
+        assert stopRes.status_code == 200
+
+        import time
+        for _ in range(30):
+            detail = client.get(f"/api/sessions/{sesiId}", headers=hdr).json()
+            if detail["sesi"]["status"] == "COMPLETED":
+                break
+            time.sleep(0.1)
+
+        detail = client.get(f"/api/sessions/{sesiId}", headers=hdr).json()
+        assert len(detail["qaHistory"]) == 1
+
+        delQa = client.delete(f"/api/sessions/{sesiId}/qa", headers=hdr)
+        assert delQa.status_code == 200
+        assert delQa.json()["terhapus"] == 1
+        assert client.get(f"/api/sessions/{sesiId}", headers=hdr).json()["qaHistory"] == []

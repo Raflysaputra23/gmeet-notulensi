@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
-from backend.ai_clients import KlienAI
+from backend.ai_clients import ErrorKoneksiAI, ErrorKonfigurasiAI, ErrorRateLimit, KlienAI
 from backend.audio_endpoints import daftarPerangkatAudioAman
 from backend.audio_recorder import PerekamAudio, tesAudioSingkatAman
 from backend.config import (
@@ -70,6 +70,14 @@ class PayloadTesGdocs(BaseModel):
 
 class PayloadTesAudio(BaseModel):
     preferensiOutput: str = "auto"
+
+
+class PayloadTanyaNotulen(BaseModel):
+    pertanyaan: str = Field(..., min_length=1, max_length=600)
+
+
+class PayloadCatchupInstan(BaseModel):
+    menit: int = Field(default=5, ge=1, le=30)
 
 
 def _ekstrakIdExtension(origin: str) -> str:
@@ -231,10 +239,12 @@ def buatApp(
             status["transkrip"] = db.ambilTranskripSesi(sesiId)
             status["liveSummaries"] = db.ambilLiveSummaries(sesiId)
             status["importantAlerts"] = db.ambilImportantAlerts(sesiId)
+            status["qaHistory"] = db.ambilRiwayatTanya(sesiId)
         else:
             status["transkrip"] = []
             status["liveSummaries"] = []
             status["importantAlerts"] = []
+            status["qaHistory"] = []
         return status
 
     @app.get("/api/events")
@@ -309,6 +319,7 @@ def buatApp(
             "liveSummaries": db.ambilLiveSummaries(sessionId),
             "importantAlerts": db.ambilImportantAlerts(sessionId),
             "chunks": db.daftarChunkSesi(sessionId),
+            "qaHistory": db.ambilRiwayatTanya(sessionId),
         }
 
     @app.get("/api/sessions/{sessionId}/markdown")
@@ -339,6 +350,32 @@ def buatApp(
             return res
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/sessions/{sessionId}/ask")
+    async def apiTanyaNotulen(sessionId: str, payload: PayloadTanyaNotulen):
+        try:
+            item = await manajer.tanyaNotulen(sessionId, payload.pertanyaan)
+            return {"ok": True, "item": item}
+        except ValueError as exc:
+            kode = 404 if "tidak ditemukan" in str(exc).lower() else 400
+            raise HTTPException(status_code=kode, detail=str(exc)) from exc
+        except (ErrorKonfigurasiAI, ErrorRateLimit, ErrorKoneksiAI) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.delete("/api/sessions/{sessionId}/qa")
+    async def apiHapusQaNotulen(sessionId: str):
+        sesi = db.ambilSesi(sessionId)
+        if not sesi:
+            raise HTTPException(status_code=404, detail="Sesi tidak ditemukan.")
+        terhapus = db.hapusRiwayatTanya(sessionId)
+        return {"ok": True, "terhapus": terhapus}
+
+    @app.post("/api/live/catchup-instant")
+    async def apiCatchupInstan(payload: PayloadCatchupInstan):
+        try:
+            return await manajer.buatCatchupInstanAktif(menit=payload.menit)
+        except (ErrorKonfigurasiAI, ErrorRateLimit, ErrorKoneksiAI) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.delete("/api/sessions/{sessionId}")
     async def apiHapusSesi(sessionId: str):

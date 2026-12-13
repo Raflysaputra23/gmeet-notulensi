@@ -120,3 +120,41 @@ def test_speaker_events_live_summary_dan_pulihkan_sesi(dbUji):
     chunkSetelah = dbUji.ambilChunkSiapProses()
     assert chunkSetelah is not None
     assert chunkSetelah["status"] == "pending"
+
+
+def test_qa_history_cascade_dan_rentang_transkrip_terakhir(dbUji):
+    dbUji.buatSesi("sesi-qa", "Kuliah Cloud", "gmeet")
+    c1 = dbUji.tambahChunk("sesi-qa", 1, "loopback", "c1.mp3", 0, 700000, status="done")
+    dbUji.tambahSegmenTranskrip(
+        "sesi-qa",
+        c1,
+        [
+            {"mulai_ms": 10000, "selesai_ms": 20000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Segmen awal menit 0."},
+            {"mulai_ms": 420000, "selesai_ms": 430000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Segmen menit 7."},
+            {"mulai_ms": 680000, "selesai_ms": 700000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Segmen terbaru menit 11."},
+        ],
+    )
+
+    # jendela 5 menit (300000 ms) dari 700000 ms => batas 400000 ms (segmen menit 7 & 11 masuk)
+    rentang5 = dbUji.ambilTranskripRentangTerakhir("sesi-qa", 300000)
+    assert [s["mulai_ms"] for s in rentang5] == [420000, 680000]
+    assert dbUji.ambilTranskripRentangTerakhir("sesi-tidak-ada", 300000) == []
+
+    qa = dbUji.tambahRiwayatTanya(
+        "sesi-qa",
+        "Apa tugasnya?",
+        "Tugas tentang Kubernetes.",
+        "Groq",
+        [{"waktu": "11:20", "pembicara": "Dosen", "kutipan": "Segmen terbaru"}],
+    )
+    assert qa["sumber_model"] == "Groq"
+    assert len(dbUji.ambilRiwayatTanya("sesi-qa")) == 1
+    assert dbUji.ambilRiwayatTanya("sesi-qa")[0]["rujukan"][0]["waktu"] == "11:20"
+
+    assert dbUji.hapusRiwayatTanya("sesi-qa") == 1
+    assert dbUji.ambilRiwayatTanya("sesi-qa") == []
+
+    # verifikasi ON DELETE CASCADE saat sesi dihapus
+    dbUji.tambahRiwayatTanya("sesi-qa", "Tanya kedua", "Jawab kedua", "Gemini", [])
+    assert dbUji.hapusSesi("sesi-qa") is True
+    assert dbUji.ambilRiwayatTanya("sesi-qa") == []

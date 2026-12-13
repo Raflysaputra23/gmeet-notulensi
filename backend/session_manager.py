@@ -588,6 +588,24 @@ class ManajerSesi:
             )
         return res
 
+    async def tanyaNotulen(self, sessionId: str, pertanyaan: str) -> dict[str, Any]:
+        return await self._perangkum.tanyaNotulen(sessionId, pertanyaan)
+
+    async def buatCatchupInstanAktif(self, menit: int = 5) -> dict[str, Any]:
+        if self._status != "RECORDING" or not self._sesiAktifId:
+            return {
+                "ok": False,
+                "adaTranskrip": False,
+                "menit": menit,
+                "rentangWaktu": "-",
+                "topik": "",
+                "ringkasanSingkat": "",
+                "poinUtama": [],
+                "infoPenting": [],
+                "pesan": "Tidak ada sesi rekaman aktif saat ini.",
+            }
+        return await self._perangkum.buatCatchupInstan(self._sesiAktifId, menit=menit)
+
     async def pulihkanSaatMulai(self) -> None:
         daftarTertunda = self._db.pulihkanSesiMenggantung()
         for sid in daftarTertunda:

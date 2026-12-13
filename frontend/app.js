@@ -4,9 +4,12 @@ const stateApp = {
   transkrip: [],
   liveSummaries: [],
   importantAlerts: [],
+  qaLive: [],
   sesiArsipTerpilih: null,
   sedangSyncGdocsLokal: null,
   sedangRegenerateLokal: null,
+  sedangCatchupInstan: false,
+  sedangTanyaLive: false,
   sedangMuatPerangkat: false,
   timerDeviceChange: null,
   timerInterval: null,
@@ -237,6 +240,18 @@ function renderStatusLive() {
     el("selectModeMic").value = st.modeMic;
   }
 
+  const sedangRekam = st.status === "RECORDING";
+  el("btnCatchup5").disabled = !sedangRekam || stateApp.sedangCatchupInstan;
+  el("btnCatchup10").disabled = !sedangRekam || stateApp.sedangCatchupInstan;
+  el("inputTanyaLive").disabled = !sedangRekam || stateApp.sedangTanyaLive;
+  el("btnKirimTanyaLive").disabled = !sedangRekam || stateApp.sedangTanyaLive;
+  if (el("btnBersihkanQaLive")) {
+    el("btnBersihkanQaLive").disabled = !sedangRekam || stateApp.sedangTanyaLive;
+  }
+  document.querySelectorAll("#kartuTanyaLive .btn-chip-tanya").forEach((btn) => {
+    btn.disabled = !sedangRekam || stateApp.sedangTanyaLive;
+  });
+
   renderAudioStatus(st.audio || {});
 }
 
@@ -319,16 +334,190 @@ function renderTranskripLive() {
   }
 }
 
+function renderDaftarQa(container, items, teksKosong) {
+  if (!container) return;
+  if (!items || !items.length) {
+    container.className = "daftar-qa daftar-kosong";
+    container.textContent = teksKosong;
+    return;
+  }
+  container.className = "daftar-qa";
+  container.innerHTML = items
+    .map((item) => {
+      const rujukan = Array.isArray(item.rujukan) ? item.rujukan : [];
+      const rujukanHtml = rujukan.length
+        ? `<ul class="qa-rujukan-list">${rujukan
+            .map(
+              (r) =>
+                `<li><strong>[${escapeHtml(r.waktu || "00:00")}] ${escapeHtml(r.pembicara || "Pembicara")}:</strong> ${escapeHtml(r.kutipan || "")}</li>`
+            )
+            .join("")}</ul>`
+        : "";
+      const waktuLabel = escapeHtml((item.dibuat_pada || "").slice(11, 16) || "-");
+      const sumberLabel = escapeHtml(item.sumber_model || "AI");
+      return `<div class="item-qa">
+        <p class="qa-pertanyaan">${escapeHtml(item.pertanyaan)}</p>
+        <p class="qa-jawaban">${escapeHtml(item.jawaban)}</p>
+        ${rujukanHtml}
+        <div class="qa-meta">
+          <span class="lencana">Dijawab ${sumberLabel}</span>
+          <span class="lencana">${waktuLabel}</span>
+        </div>
+      </div>`;
+    })
+    .join("");
+  container.scrollTop = container.scrollHeight;
+}
+
+function renderQaLive() {
+  const adaQa = stateApp.qaLive && stateApp.qaLive.length > 0;
+  el("btnBersihkanQaLive").classList.toggle("tersembunyi", !adaQa);
+  renderDaftarQa(
+    el("daftarQaLive"),
+    stateApp.qaLive,
+    stateApp.status && stateApp.status.status === "RECORDING"
+      ? "Belum ada pertanyaan. Ajukan pertanyaan tentang pembahasan sesi yang sedang berjalan."
+      : "Mulai rekaman untuk bertanya langsung tentang isi pembahasan saat ini."
+  );
+}
+
+function renderCatchupInstan(hasil) {
+  const wadah = el("wadahCatchupInstan");
+  if (!hasil || !hasil.ok) {
+    wadah.classList.add("tersembunyi");
+    wadah.innerHTML = "";
+    return;
+  }
+  const poinHtml = (hasil.poinUtama || []).length
+    ? `<ul>${hasil.poinUtama.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>`
+    : "";
+  const infoHtml = (hasil.infoPenting || []).length
+    ? `<div class="subblok-catchup-info"><strong>Info Penting:</strong><ul>${hasil.infoPenting
+        .map((i) => `<li>${escapeHtml(i)}</li>`)
+        .join("")}</ul></div>`
+    : "";
+
+  wadah.innerHTML = `
+    <div class="kepala-catchup-instan">
+      <div>
+        <h4>${escapeHtml(hasil.topik || `Ringkasan ${hasil.menit} Menit Terakhir`)}</h4>
+        <span class="lencana">${escapeHtml(hasil.rentangWaktu || "-")}</span>
+      </div>
+      <button type="button" id="btnTutupCatchupInstan" class="btn-ikon-tutup" aria-label="Tutup catch-up instan">${buatIkonSvg("x", 15)}</button>
+    </div>
+    ${hasil.ringkasanSingkat ? `<p>${escapeHtml(hasil.ringkasanSingkat)}</p>` : ""}
+    ${poinHtml}
+    ${infoHtml}
+  `;
+  wadah.classList.remove("tersembunyi");
+  el("btnTutupCatchupInstan").addEventListener("click", () => {
+    wadah.classList.add("tersembunyi");
+    wadah.innerHTML = "";
+    el("statusCatchupInstan").textContent = "";
+    el("statusCatchupInstan").className = "teks-status-tes";
+  });
+}
+
+async function jalankanCatchupInstan(menit) {
+  if (stateApp.sedangCatchupInstan || !stateApp.status || stateApp.status.status !== "RECORDING") {
+    return;
+  }
+  const sesiAwal = stateApp.status.sesiId;
+  const st = el("statusCatchupInstan");
+  stateApp.sedangCatchupInstan = true;
+  renderStatusLive();
+  st.textContent = `Merangkum ${menit} menit terakhir...`;
+  st.className = "teks-status-tes";
+
+  try {
+    const res = await apiFetch("/api/live/catchup-instant", {
+      method: "POST",
+      body: JSON.stringify({ menit }),
+    });
+    if (!stateApp.status || stateApp.status.status !== "RECORDING" || stateApp.status.sesiId !== sesiAwal) {
+      return;
+    }
+    if (!res.ok) {
+      renderCatchupInstan(null);
+      st.textContent = res.pesan || "Belum ada transkrip terbaru untuk dirangkum.";
+      st.className = "teks-status-tes";
+      return;
+    }
+    renderCatchupInstan(res);
+    st.textContent = `Ringkasan ${res.menit} menit terakhir siap (${res.jumlahSegmen || 0} segmen).`;
+    st.className = "teks-status-tes sukses";
+  } catch (err) {
+    if (!stateApp.status || stateApp.status.status !== "RECORDING" || stateApp.status.sesiId !== sesiAwal) {
+      return;
+    }
+    renderCatchupInstan(null);
+    st.textContent = err.message;
+    st.className = "teks-status-tes gagal";
+  } finally {
+    stateApp.sedangCatchupInstan = false;
+    renderStatusLive();
+  }
+}
+
+async function kirimPertanyaanLive(pertanyaan) {
+  const teks = String(pertanyaan || "").trim();
+  const sesiId = stateApp.status && stateApp.status.sesiId;
+  if (!teks || !sesiId || stateApp.sedangTanyaLive || stateApp.status.status !== "RECORDING") {
+    return;
+  }
+  const sesiAwal = sesiId;
+  const st = el("statusTanyaLive");
+  stateApp.sedangTanyaLive = true;
+  renderStatusLive();
+  st.textContent = "Mencari jawaban di transkrip live...";
+  st.className = "teks-status-tes";
+
+  try {
+    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sesiAwal)}/ask`, {
+      method: "POST",
+      body: JSON.stringify({ pertanyaan: teks }),
+    });
+    if (!stateApp.status || stateApp.status.status !== "RECORDING" || stateApp.status.sesiId !== sesiAwal) {
+      return;
+    }
+    if (res && res.item) {
+      stateApp.qaLive.push(res.item);
+      renderQaLive();
+    }
+    el("inputTanyaLive").value = "";
+    st.textContent = "Jawaban ditambahkan berdasarkan transkrip saat ini.";
+    st.className = "teks-status-tes sukses";
+  } catch (err) {
+    if (!stateApp.status || stateApp.status.status !== "RECORDING" || stateApp.status.sesiId !== sesiAwal) {
+      return;
+    }
+    st.textContent = err.message;
+    st.className = "teks-status-tes gagal";
+  } finally {
+    stateApp.sedangTanyaLive = false;
+    renderStatusLive();
+  }
+}
+
 async function muatStatusAwal() {
   const data = await apiFetch("/api/status");
   stateApp.status = data;
   stateApp.transkrip = data.transkrip || [];
   stateApp.liveSummaries = data.liveSummaries || [];
   stateApp.importantAlerts = data.importantAlerts || [];
+  stateApp.qaLive = data.qaHistory || [];
+  if (data.status !== "RECORDING") {
+    renderCatchupInstan(null);
+    el("statusCatchupInstan").textContent = "";
+    el("statusCatchupInstan").className = "teks-status-tes";
+    el("statusTanyaLive").textContent = "";
+    el("statusTanyaLive").className = "teks-status-tes";
+  }
   renderStatusLive();
   renderAlertsLive();
   renderCatchupLive();
   renderTranskripLive();
+  renderQaLive();
 }
 
 function sambungkanSse() {
@@ -341,9 +530,20 @@ function sambungkanSse() {
       stateApp.transkrip = [];
       stateApp.liveSummaries = [];
       stateApp.importantAlerts = [];
+      stateApp.qaLive = [];
+      renderCatchupInstan(null);
+      el("statusCatchupInstan").textContent = "";
+      el("statusTanyaLive").textContent = "";
       renderAlertsLive();
       renderCatchupLive();
       renderTranskripLive();
+      renderQaLive();
+    } else if (st.status !== "RECORDING") {
+      stateApp.qaLive = [];
+      renderCatchupInstan(null);
+      el("statusCatchupInstan").textContent = "";
+      el("statusTanyaLive").textContent = "";
+      renderQaLive();
     }
     renderStatusLive();
   });
@@ -626,7 +826,145 @@ async function bukaDetailArsip(sessionId, pesanStatus = null) {
           <div class="isi-lampiran-transkrip">${transkripHtml}</div>
         </details>
       </div>
+      <section class="blok-tanya-arsip" aria-label="Tanya notulen ini">
+        <div class="kepala-kartu">
+          <h3>Tanya Notulen Ini</h3>
+          <button type="button" id="btnBersihkanQaArsip" class="btn-sekunder btn-kecil tersembunyi">${buatIkonSvg("trash", 15)}<span>Bersihkan Riwayat</span></button>
+        </div>
+        <div class="baris-chip-tanya">
+          <button type="button" class="btn-chip-tanya" data-tanya-arsip="Apa saja tugas, deadline, atau tindak lanjut di sesi ini?">Tugas &amp; Deadline</button>
+          <button type="button" class="btn-chip-tanya" data-tanya-arsip="Jelaskan poin paling penting dari seluruh pembahasan">Poin Terpenting</button>
+          <button type="button" class="btn-chip-tanya" data-tanya-arsip="Apa saja pertanyaan dan jawaban penting yang muncul di diskusi?">Intisari Diskusi</button>
+        </div>
+        <div id="daftarQaArsip" class="daftar-qa daftar-kosong"></div>
+        <form id="formTanyaArsip" class="form-tanya">
+          <label for="inputTanyaArsip" class="sr-only">Pertanyaan tentang notulen ini</label>
+          <input type="text" id="inputTanyaArsip" maxlength="600" placeholder="Tanyakan isi materi, tugas, atau detail pembahasan sesi ini...">
+          <button type="submit" id="btnKirimTanyaArsip" class="btn-utama">${buatIkonSvg("arrowRight", 16)}<span>Tanya</span></button>
+        </form>
+        <p id="statusTanyaArsip" class="teks-status-tes" role="status"></p>
+      </section>
     `;
+
+    const riwayatQaArsip = Array.isArray(detail.qaHistory) ? [...detail.qaHistory] : [];
+    let sedangKirimQaIni = false;
+    const sinkronQaArsip = () => {
+      if (stateApp.sesiArsipTerpilih !== sesi.id) return;
+      const btnBersihkan = el("btnBersihkanQaArsip");
+      const daftarQa = el("daftarQaArsip");
+      if (!daftarQa) return;
+      const adaQa = riwayatQaArsip.length > 0;
+      if (btnBersihkan) {
+        btnBersihkan.classList.toggle("tersembunyi", !adaQa);
+      }
+      renderDaftarQa(
+        daftarQa,
+        riwayatQaArsip,
+        transkrip.length
+          ? "Belum ada pertanyaan. Ajukan pertanyaan di bawah untuk menelusuri isi notulen ini."
+          : "Transkrip sesi ini masih kosong."
+      );
+    };
+    sinkronQaArsip();
+
+    const aturLoadingTanyaArsip = (sedangLoading) => {
+      if (stateApp.sesiArsipTerpilih !== sesi.id) return;
+      const inputTanya = el("inputTanyaArsip");
+      const btnKirim = el("btnKirimTanyaArsip");
+      const btnBersihkan = el("btnBersihkanQaArsip");
+      if (inputTanya) {
+        inputTanya.disabled = sedangLoading || transkrip.length === 0;
+      }
+      if (btnKirim) {
+        btnKirim.disabled = sedangLoading || transkrip.length === 0;
+      }
+      if (btnBersihkan) {
+        btnBersihkan.disabled = sedangLoading;
+      }
+      panel.querySelectorAll(".btn-chip-tanya").forEach((chip) => {
+        chip.disabled = sedangLoading || transkrip.length === 0;
+      });
+    };
+    aturLoadingTanyaArsip(false);
+
+    const ajukanPertanyaanArsip = async (pertanyaan) => {
+      const teks = String(pertanyaan || "").trim();
+      if (!teks || sedangKirimQaIni || transkrip.length === 0) {
+        return;
+      }
+      const stTanya = el("statusTanyaArsip");
+      sedangKirimQaIni = true;
+      aturLoadingTanyaArsip(true);
+      if (stTanya) {
+        stTanya.textContent = "Mencari jawaban di transkrip sesi...";
+        stTanya.className = "teks-status-tes";
+      }
+      try {
+        const res = await apiFetch(`/api/sessions/${encodeURIComponent(sesi.id)}/ask`, {
+          method: "POST",
+          body: JSON.stringify({ pertanyaan: teks }),
+        });
+        if (stateApp.sesiArsipTerpilih !== sesi.id) return;
+        if (res && res.item) {
+          riwayatQaArsip.push(res.item);
+          sinkronQaArsip();
+        }
+        const inputTanya = el("inputTanyaArsip");
+        if (inputTanya) inputTanya.value = "";
+        const stSetelah = el("statusTanyaArsip");
+        if (stSetelah) {
+          stSetelah.textContent = "Jawaban ditemukan dan disimpan di riwayat sesi ini.";
+          stSetelah.className = "teks-status-tes sukses";
+        }
+      } catch (err) {
+        if (stateApp.sesiArsipTerpilih !== sesi.id) return;
+        const stSetelah = el("statusTanyaArsip");
+        if (stSetelah) {
+          stSetelah.textContent = err.message;
+          stSetelah.className = "teks-status-tes gagal";
+        }
+      } finally {
+        sedangKirimQaIni = false;
+        aturLoadingTanyaArsip(false);
+      }
+    };
+
+    el("formTanyaArsip").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      ajukanPertanyaanArsip(el("inputTanyaArsip").value);
+    });
+    panel.querySelectorAll("[data-tanya-arsip]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        ajukanPertanyaanArsip(chip.dataset.tanyaArsip);
+      });
+    });
+    el("btnBersihkanQaArsip").addEventListener("click", async () => {
+      if (sedangKirimQaIni) return;
+      const btnBersihkan = el("btnBersihkanQaArsip");
+      if (btnBersihkan) btnBersihkan.disabled = true;
+      try {
+        await apiFetch(`/api/sessions/${encodeURIComponent(sesi.id)}/qa`, { method: "DELETE" });
+        if (stateApp.sesiArsipTerpilih !== sesi.id) return;
+        riwayatQaArsip.length = 0;
+        sinkronQaArsip();
+        const stSetelah = el("statusTanyaArsip");
+        if (stSetelah) {
+          stSetelah.textContent = "Riwayat tanya jawab dibersihkan.";
+          stSetelah.className = "teks-status-tes";
+        }
+      } catch (err) {
+        if (stateApp.sesiArsipTerpilih !== sesi.id) return;
+        const stSetelah = el("statusTanyaArsip");
+        if (stSetelah) {
+          stSetelah.textContent = err.message;
+          stSetelah.className = "teks-status-tes gagal";
+        }
+      } finally {
+        if (stateApp.sesiArsipTerpilih === sesi.id && el("btnBersihkanQaArsip")) {
+          el("btnBersihkanQaArsip").disabled = sedangKirimQaIni;
+        }
+      }
+    });
 
     const stAwal = el("statusAksiDetail");
     if (pesanStatus && pesanStatus.teks) {
@@ -891,6 +1229,39 @@ async function inisialisasi() {
 
   el("inputCariLive").addEventListener("input", renderTranskripLive);
   el("inputCariArsip").addEventListener("input", () => muatDaftarArsip());
+
+  el("btnCatchup5").addEventListener("click", () => jalankanCatchupInstan(5));
+  el("btnCatchup10").addEventListener("click", () => jalankanCatchupInstan(10));
+  el("formTanyaLive").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    kirimPertanyaanLive(el("inputTanyaLive").value);
+  });
+  document.querySelectorAll("[data-tanya-live]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      kirimPertanyaanLive(chip.dataset.tanyaLive);
+    });
+  });
+  el("btnBersihkanQaLive").addEventListener("click", async () => {
+    const sesiId = stateApp.status && stateApp.status.sesiId;
+    if (!sesiId || stateApp.sedangTanyaLive) return;
+    const sesiAwal = sesiId;
+    const btn = el("btnBersihkanQaLive");
+    btn.disabled = true;
+    try {
+      await apiFetch(`/api/sessions/${encodeURIComponent(sesiAwal)}/qa`, { method: "DELETE" });
+      if (!stateApp.status || stateApp.status.sesiId !== sesiAwal) return;
+      stateApp.qaLive = [];
+      renderQaLive();
+      el("statusTanyaLive").textContent = "Riwayat tanya jawab dibersihkan.";
+      el("statusTanyaLive").className = "teks-status-tes";
+    } catch (err) {
+      if (!stateApp.status || stateApp.status.sesiId !== sesiAwal) return;
+      el("statusTanyaLive").textContent = err.message;
+      el("statusTanyaLive").className = "teks-status-tes gagal";
+    } finally {
+      renderStatusLive();
+    }
+  });
 
   el("selectModeMic").addEventListener("change", async (ev) => {
     try {
