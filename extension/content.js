@@ -75,10 +75,32 @@
     return true;
   }
 
+  function bersihkanNamaPembicara(teks) {
+    let bersih = String(teks || "").replace(/\s+/g, " ").trim();
+    if (!bersih) return "";
+    // pangkas nama dobel tanpa spasi dari DOM GMeet
+    if (bersih.length >= 6 && bersih.length % 2 === 0) {
+      const mid = bersih.length / 2;
+      if (bersih.slice(0, mid) === bersih.slice(mid)) {
+        bersih = bersih.slice(0, mid).trim();
+      }
+    }
+    const kata = bersih.split(" ");
+    if (kata.length >= 2 && kata.length % 2 === 0) {
+      const midKata = kata.length / 2;
+      const paruh1 = kata.slice(0, midKata).join(" ");
+      const paruh2 = kata.slice(midKata).join(" ");
+      if (paruh1 === paruh2 && (kata.length >= 4 || kata[0].length >= 6)) {
+        bersih = paruh1;
+      }
+    }
+    return bersih;
+  }
+
   function ambilDaftarPeserta() {
     const hasil = new Set();
     document.querySelectorAll("[data-participant-id] [data-self-name], [data-participant-id] [title]").forEach((el) => {
-      const teks = (el.textContent || el.getAttribute("title") || "").trim();
+      const teks = bersihkanNamaPembicara(el.textContent || el.getAttribute("title") || "");
       if (teks && teks.length > 1 && teks.length < 70 && !teks.includes("more_vert")) {
         hasil.add(teks);
       }
@@ -91,7 +113,7 @@
     const blokCaption = document.querySelectorAll('[jsname="YSxPC"] .NWpY1d, .a4cQT .zs7s8d, [aria-live="polite"] .zs7s8d');
     if (!blokCaption.length) return "";
     const terakhir = blokCaption[blokCaption.length - 1];
-    const nama = (terakhir.textContent || "").trim();
+    const nama = bersihkanNamaPembicara(terakhir.textContent || "");
     if (!nama) return "";
 
     const wadah = terakhir.parentElement;
@@ -116,7 +138,7 @@
       const terlihatAktif = aria.includes("berbicara") || aria.includes("speaking") || punyaAnimasi;
       if (terlihatAktif) {
         const namaEl = tile.querySelector("[data-self-name], .zWGUib, .XEazBc");
-        const nama = (namaEl ? namaEl.textContent : "").trim();
+        const nama = bersihkanNamaPembicara(namaEl ? namaEl.textContent : "");
         if (nama && nama.length < 70) {
           return nama;
         }

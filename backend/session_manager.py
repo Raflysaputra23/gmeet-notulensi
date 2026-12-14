@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import logging
 import secrets
 import time
 from datetime import datetime
@@ -14,8 +16,14 @@ from backend.database import DatabaseNotulen, waktuSekarangIso
 from backend.gdocs_exporter import PengirimGoogleDocs
 from backend.summarizer import PerangkumNotulen
 
+logger = logging.getLogger(__name__)
+
 GRACE_PERIOD_HEARTBEAT_DETIK = 20.0
 COOLDOWN_REJOIN_DETIK = 30.0
+
+
+class ErrorKonflikSesi(Exception):
+    pass
 
 
 class ManajerSesi:
@@ -61,7 +69,11 @@ class ManajerSesi:
 
         self._pelangganSse: set[asyncio.Queue[dict[str, Any]]] = set()
         self._pendengarNotifikasi: list[Callable[[str, str], None]] = []
+        self._progresFinalisasi: dict[str, Any] | None = None
         self._taskFinalisasi: set[asyncio.Task] = set()
+        self._sesiSedangFinalisasi: set[str] = set()
+        self._taskRegenerate: dict[str, asyncio.Task] = {}
+        self._progresRegenerate: dict[str, dict[str, Any]] = {}
         self._taskWatchdog: asyncio.Task | None = None
         self._berjalan = False
         self._lockTransisi = asyncio.Lock()
@@ -106,6 +118,8 @@ class ManajerSesi:
                 pass
         for t in list(self._taskFinalisasi):
             t.cancel()
+        for t in list(self._taskRegenerate.values()):
+            t.cancel()
 
     def _kirimEvent(self, tipe: str, data: dict[str, Any]) -> None:
         paket = {"tipe": tipe, "data": data}
@@ -131,6 +145,15 @@ class ManajerSesi:
         finally:
             self._pelangganSse.discard(q)
 
+    def sedangRegenerate(self, sessionId: str) -> bool:
+        task = self._taskRegenerate.get(sessionId)
+        return task is not None and not task.done()
+
+    def ambilProgresRegenerate(self, sessionId: str) -> dict[str, Any] | None:
+        if not self.sedangRegenerate(sessionId):
+            return None
+        return self._progresRegenerate.get(sessionId)
+
     def ambilStatusSnapshot(self) -> dict[str, Any]:
         durasi = (
             int(time.monotonic() - self._mulaiMonotonic)
@@ -138,6 +161,11 @@ class ManajerSesi:
             else 0
         )
         cfg = self._ambilConfig()
+        progresRegenAktif = {
+            sid: info
+            for sid, info in self._progresRegenerate.items()
+            if self.sedangRegenerate(sid)
+        }
         return {
             "status": self._status,
             "sesiId": self._sesiAktifId,
@@ -147,6 +175,8 @@ class ManajerSesi:
             "durasiDetik": durasi,
             "modeMic": cfg.modeMic,
             "audio": self._audioStatusTerakhir,
+            "progresFinalisasi": self._progresFinalisasi,
+            "progresRegenerate": progresRegenAktif,
         }
 
     def _onChunkDariPerekam(self, info: dict[str, Any]) -> None:
@@ -403,6 +433,7 @@ class ManajerSesi:
             self._mulaiEpochMs = 0
             self._kirimEvent("status_berubah", self.ambilStatusSnapshot())
 
+            self._sesiSedangFinalisasi.add(sessionId)
             task = asyncio.create_task(self._finalisasiSesiAsync(sessionId))
             self._taskFinalisasi.add(task)
             task.add_done_callback(self._taskFinalisasi.discard)
@@ -421,18 +452,83 @@ class ManajerSesi:
                 speakerEvents=speakerEvents,
             )
 
+    def _kirimProgresRangkuman(
+        self, sessionId: str, sumber: str, info: dict[str, Any]
+    ) -> None:
+        tahap = str(info.get("tahap") or "")
+        pesan = str(info.get("pesan") or "").strip()
+        paket: dict[str, Any] = {
+            "sessionId": sessionId,
+            "sumber": sumber,
+            "tahap": tahap,
+            "provider": str(info.get("provider") or ""),
+            "model": str(info.get("model") or ""),
+            "percobaan": int(info.get("percobaan") or 0),
+            "maksPercobaan": int(info.get("maksPercobaan") or 0),
+            "pesan": pesan,
+        }
+        if sumber == "finalisasi":
+            self._progresFinalisasi = paket
+        elif sumber == "regenerate":
+            self._progresRegenerate[sessionId] = paket
+        if tahap in (
+            "fallback",
+            "fallback_provider",
+            "retry_json",
+            "retry_rate_limit",
+            "retry_putaran",
+            "gagal",
+        ):
+            logger.warning("Progres rangkuman [%s/%s]: %s", sessionId, sumber, pesan)
+        elif pesan:
+            logger.info("Progres rangkuman [%s/%s]: %s", sessionId, sumber, pesan)
+        self._kirimEvent("progres_rangkuman", paket)
+
+    async def _panggilBuatRangkumanFinal(
+        self,
+        sessionId: str,
+        onProgres: Callable[[dict[str, Any]], None],
+    ) -> dict[str, Any]:
+        # jaga kompatibilitas mock pengujian yang tidak mendefinisikan parameter onProgres
+        params = inspect.signature(self._perangkum.buatRangkumanFinal).parameters
+        menerimaProgres = "onProgres" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        if menerimaProgres:
+            return await self._perangkum.buatRangkumanFinal(
+                sessionId, onProgres=onProgres
+            )
+        return await self._perangkum.buatRangkumanFinal(sessionId)
+
     async def _finalisasiSesiAsync(self, sessionId: str) -> None:
         sesiAwal = self._db.ambilSesi(sessionId) or {}
         judulSesi = str(sesiAwal.get("judul") or "Notulen Meeting")
         try:
             # tunggu seluruh chunk antrean sesi selesai ditranskrip maksimal 10 menit
             batas = time.monotonic() + 600.0
+            sisaTerakhir = -1
             while time.monotonic() < batas:
-                if self._db.hitungChunkBelumSelesai(sessionId) == 0:
+                sisa = self._db.hitungChunkBelumSelesai(sessionId)
+                if sisa == 0:
                     break
+                if sisa != sisaTerakhir:
+                    sisaTerakhir = sisa
+                    self._kirimProgresRangkuman(
+                        sessionId,
+                        "finalisasi",
+                        {
+                            "tahap": "tunggu_transkrip",
+                            "pesan": f"Menunggu sisa transkrip selesai diproses ({sisa} potongan tersisa)...",
+                        },
+                    )
                 await asyncio.sleep(1.0)
 
-            hasil = await self._perangkum.buatRangkumanFinal(sessionId)
+            hasil = await self._panggilBuatRangkumanFinal(
+                sessionId,
+                onProgres=lambda info: self._kirimProgresRangkuman(
+                    sessionId, "finalisasi", info
+                ),
+            )
             daftarSegmen = self._db.ambilTranskripSesi(sessionId)
 
             # lewati auto-upload Google Docs bila sesi kosong tanpa ucapan
@@ -447,6 +543,15 @@ class ManajerSesi:
                 gdocsStatus = "skipped_empty"
                 self._db.perbaruiSesi(sessionId, gdocs_status=gdocsStatus)
             elif sesiTerkini:
+                if self._ambilConfig().gdocsWebhookUrl.strip():
+                    self._kirimProgresRangkuman(
+                        sessionId,
+                        "finalisasi",
+                        {
+                            "tahap": "kirim_gdocs",
+                            "pesan": "Mengirim salinan notulen ke Google Docs...",
+                        },
+                    )
                 resGdocs = await self._pengirimGdocs.kirimKeGoogleDocs(
                     sesiTerkini,
                     hasil["dataRangkuman"],
@@ -503,6 +608,15 @@ class ManajerSesi:
                     f"{judulSesi} selesai dirangkum dan masuk ke Arsip Notulen.",
                 )
         except Exception as exc:
+            logger.error("Finalisasi sesi %s (%s) gagal: %s", sessionId, judulSesi, exc)
+            self._kirimProgresRangkuman(
+                sessionId,
+                "finalisasi",
+                {
+                    "tahap": "gagal",
+                    "pesan": f"Rangkuman gagal: {exc}",
+                },
+            )
             self._db.perbaruiSesi(
                 sessionId,
                 status="FAILED",
@@ -514,18 +628,50 @@ class ManajerSesi:
             )
             self._kirimNotifikasiDesktop("Rangkuman Gagal", f"{judulSesi}: {exc}")
         finally:
+            self._sesiSedangFinalisasi.discard(sessionId)
+            self._progresFinalisasi = None
             if self._status == "FINALIZING" and not self._sesiAktifId:
                 self._status = "IDLE"
                 self._kirimEvent("status_berubah", self.ambilStatusSnapshot())
 
-    async def buatUlangRangkuman(self, sessionId: str) -> dict[str, Any]:
-        sesi = self._db.ambilSesi(sessionId)
-        if not sesi:
-            raise ValueError("Sesi tidak ditemukan.")
-        hasil = await self._perangkum.buatRangkumanFinal(sessionId)
-        judulSesi = str(sesi.get("judul") or "Notulen Meeting")
+    async def _jalankanRegenerateInti(
+        self, sessionId: str, sesiAwal: dict[str, Any]
+    ) -> dict[str, Any]:
+        judulSesi = str(sesiAwal.get("judul") or "Notulen Meeting")
+        try:
+            hasil = await self._panggilBuatRangkumanFinal(
+                sessionId,
+                onProgres=lambda info: self._kirimProgresRangkuman(
+                    sessionId, "regenerate", info
+                ),
+            )
+        except Exception as exc:
+            logger.error("Buat ulang rangkuman sesi %s gagal: %s", sessionId, exc)
+            self._kirimProgresRangkuman(
+                sessionId,
+                "regenerate",
+                {
+                    "tahap": "gagal",
+                    "pesan": f"Gagal menyusun ulang rangkuman: {exc}",
+                },
+            )
+            # jaga rangkuman lama tetap utuh bila status awal sudah COMPLETED
+            if str(sesiAwal.get("status") or "").upper() == "FAILED":
+                self._db.perbaruiSesi(sessionId, error_terakhir=str(exc))
+            self._kirimEvent(
+                "sesi_selesai",
+                {
+                    "sessionId": sessionId,
+                    "judul": judulSesi,
+                    "regenerated": True,
+                    "error": str(exc),
+                },
+            )
+            self._kirimNotifikasiDesktop("Rangkuman Ulang Gagal", f"{judulSesi}: {exc}")
+            raise
+
         # tandai doc lama outdated tanpa menimpa catatan pribadi user
-        if sesi.get("gdocs_doc_id"):
+        if sesiAwal.get("gdocs_doc_id"):
             self._db.perbaruiSesi(sessionId, gdocs_status="outdated")
         self._kirimEvent(
             "sesi_selesai",
@@ -537,12 +683,88 @@ class ManajerSesi:
         )
         return self._db.ambilSesi(sessionId) or hasil
 
+    async def mulaiBuatUlangRangkuman(self, sessionId: str) -> dict[str, Any]:
+        sesi = self._db.ambilSesi(sessionId)
+        if not sesi:
+            raise ValueError("Sesi tidak ditemukan.")
+        if (
+            self._sesiAktifId == sessionId
+            or sessionId in self._sesiSedangFinalisasi
+        ):
+            raise ErrorKonflikSesi(
+                "Sesi sedang aktif atau dalam proses finalisasi. Tunggu hingga selesai."
+            )
+        if self.sedangRegenerate(sessionId):
+            return {
+                "ok": True,
+                "sessionId": sessionId,
+                "status": "RUNNING",
+                "sudahBerjalan": True,
+                "progres": self._progresRegenerate.get(sessionId),
+            }
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
+
+        self._kirimProgresRangkuman(
+            sessionId,
+            "regenerate",
+            {
+                "tahap": "mulai",
+                "pesan": "Menyusun ulang rangkuman dari transkrip penuh...",
+            },
+        )
+
+        async def _regenerateSesiAsync(sid: str, snapshotSesi: dict[str, Any]) -> None:
+            try:
+                await self._jalankanRegenerateInti(sid, snapshotSesi)
+            except Exception:
+                # error sudah dicatat ke log dan dikirim lewat event serta notifikasi
+                pass
+            finally:
+                if self._taskRegenerate.get(sid) is asyncio.current_task():
+                    self._taskRegenerate.pop(sid, None)
+                self._progresRegenerate.pop(sid, None)
+
+        task = asyncio.create_task(_regenerateSesiAsync(sessionId, dict(sesi)))
+        self._taskRegenerate[sessionId] = task
+        return {
+            "ok": True,
+            "sessionId": sessionId,
+            "status": "RUNNING",
+            "sudahBerjalan": False,
+            "progres": self._progresRegenerate.get(sessionId),
+        }
+
+    async def buatUlangRangkuman(self, sessionId: str) -> dict[str, Any]:
+        sesi = self._db.ambilSesi(sessionId)
+        if not sesi:
+            raise ValueError("Sesi tidak ditemukan.")
+        if (
+            self._sesiAktifId == sessionId
+            or sessionId in self._sesiSedangFinalisasi
+        ):
+            raise ErrorKonflikSesi(
+                "Sesi sedang aktif atau dalam proses finalisasi. Tunggu hingga selesai."
+            )
+        try:
+            return await self._jalankanRegenerateInti(sessionId, sesi)
+        finally:
+            self._progresRegenerate.pop(sessionId, None)
+
     async def sinkronKeGoogleDocs(
         self, sessionId: str, mode: str = "create"
     ) -> dict[str, Any]:
         sesi = self._db.ambilSesi(sessionId)
         if not sesi:
             raise ValueError("Sesi tidak ditemukan.")
+        if (
+            self._sesiAktifId == sessionId
+            or sessionId in self._sesiSedangFinalisasi
+            or self.sedangRegenerate(sessionId)
+        ):
+            raise ErrorKonflikSesi(
+                "Sesi sedang aktif, difinalisasi, atau disusun ulang rangkumannya. Tunggu hingga selesai sebelum mengirim ke Google Docs."
+            )
         judulSesi = str(sesi.get("judul") or "Notulen Meeting")
         try:
             dataRangkuman = json.loads(sesi.get("rangkuman_final_json") or "{}")
@@ -609,6 +831,7 @@ class ManajerSesi:
     async def pulihkanSaatMulai(self) -> None:
         daftarTertunda = self._db.pulihkanSesiMenggantung()
         for sid in daftarTertunda:
+            self._sesiSedangFinalisasi.add(sid)
             task = asyncio.create_task(self._finalisasiSesiAsync(sid))
             self._taskFinalisasi.add(task)
             task.add_done_callback(self._taskFinalisasi.discard)

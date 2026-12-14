@@ -7,7 +7,9 @@ const stateApp = {
   qaLive: [],
   sesiArsipTerpilih: null,
   sedangSyncGdocsLokal: null,
-  sedangRegenerateLokal: null,
+  sesiSedangRegenerate: new Set(),
+  progresFinalisasi: null,
+  progresRegenerate: {},
   sedangCatchupInstan: false,
   sedangTanyaLive: false,
   sedangMuatPerangkat: false,
@@ -228,9 +230,15 @@ function renderStatusLive() {
       : st.status === "FINALIZING"
       ? "Menyelesaikan Transkrip & Rangkuman Final"
       : "Menunggu Google Meet";
+  const pesanFinalisasi =
+    (stateApp.progresFinalisasi && stateApp.progresFinalisasi.pesan) ||
+    (st.progresFinalisasi && st.progresFinalisasi.pesan) ||
+    "Menyelesaikan transkrip dan menyusun rangkuman akhir...";
   el("subjudulSesiLive").textContent =
     st.status === "RECORDING"
       ? `Sumber: ${st.sumber === "gmeet" ? "Google Meet otomatis" : "Rekaman manual"}`
+      : st.status === "FINALIZING"
+      ? pesanFinalisasi
       : "Masuk ke panggilan Google Meet di Chrome atau mulai rekaman manual untuk sumber lain.";
 
   el("btnMulaiManual").classList.toggle("tersembunyi", st.status === "RECORDING");
@@ -499,9 +507,26 @@ async function kirimPertanyaanLive(pertanyaan) {
   }
 }
 
+function sinkronProgresRegenerateDariSnapshot(peta) {
+  if (!peta || typeof peta !== "object") return;
+  stateApp.sesiSedangRegenerate = new Set(Object.keys(peta));
+  const hasilBaru = {};
+  for (const [sid, info] of Object.entries(peta)) {
+    if (info && info.pesan) {
+      hasilBaru[sid] = String(info.pesan);
+    }
+  }
+  stateApp.progresRegenerate = hasilBaru;
+}
+
 async function muatStatusAwal() {
   const data = await apiFetch("/api/status");
   stateApp.status = data;
+  stateApp.progresFinalisasi =
+    data.status === "FINALIZING" ? data.progresFinalisasi || null : null;
+  if (data.progresRegenerate) {
+    sinkronProgresRegenerateDariSnapshot(data.progresRegenerate);
+  }
   stateApp.transkrip = data.transkrip || [];
   stateApp.liveSummaries = data.liveSummaries || [];
   stateApp.importantAlerts = data.importantAlerts || [];
@@ -526,6 +551,14 @@ function sambungkanSse() {
     const st = JSON.parse(ev.data);
     const sesiBerubah = !stateApp.status || stateApp.status.sesiId !== st.sesiId;
     stateApp.status = st;
+    if (st.status !== "FINALIZING") {
+      stateApp.progresFinalisasi = null;
+    } else if (st.progresFinalisasi) {
+      stateApp.progresFinalisasi = st.progresFinalisasi;
+    }
+    if (st.progresRegenerate) {
+      sinkronProgresRegenerateDariSnapshot(st.progresRegenerate);
+    }
     if (sesiBerubah && st.status === "RECORDING") {
       stateApp.transkrip = [];
       stateApp.liveSummaries = [];
@@ -578,6 +611,43 @@ function sambungkanSse() {
     stateApp.importantAlerts.push(item);
     renderAlertsLive();
   });
+  sumber.addEventListener("progres_rangkuman", (ev) => {
+    let data = {};
+    try {
+      data = JSON.parse(ev.data || "{}");
+    } catch (_) {
+      return;
+    }
+    const pesan = String(data.pesan || "").trim();
+    if (!pesan) return;
+
+    if (data.sumber === "finalisasi") {
+      stateApp.progresFinalisasi = data;
+      if (stateApp.status && stateApp.status.status === "FINALIZING") {
+        el("subjudulSesiLive").textContent = pesan;
+      }
+      return;
+    }
+
+    if (data.sumber === "regenerate" && data.sessionId) {
+      if (data.tahap !== "gagal") {
+        stateApp.sesiSedangRegenerate.add(data.sessionId);
+      }
+      stateApp.progresRegenerate[data.sessionId] = pesan;
+      if (stateApp.sesiArsipTerpilih === data.sessionId) {
+        const stDetail = el("statusAksiDetail");
+        const btnRegen = el("btnRegenerateDetail");
+        if (stDetail) {
+          stDetail.textContent = pesan;
+          stDetail.className =
+            data.tahap === "gagal" ? "teks-status-tes gagal" : "teks-status-tes";
+        }
+        if (btnRegen) {
+          btnRegen.disabled = true;
+        }
+      }
+    }
+  });
   sumber.addEventListener("sesi_selesai", (ev) => {
     muatStatusAwal().catch(() => {});
     muatDaftarArsip().catch(() => {});
@@ -587,31 +657,64 @@ function sambungkanSse() {
     } catch (_) {}
 
     const judulSesi = payload.judul || "Notulen meeting";
+    if (payload.regenerated) {
+      if (payload.sessionId) {
+        stateApp.sesiSedangRegenerate.delete(payload.sessionId);
+        delete stateApp.progresRegenerate[payload.sessionId];
+      }
+      if (payload.error) {
+        if (payload.sessionId && stateApp.sesiArsipTerpilih === payload.sessionId) {
+          const stDetail = el("statusAksiDetail");
+          const btnRegen = el("btnRegenerateDetail");
+          if (stDetail) {
+            stDetail.textContent = payload.error;
+            stDetail.className = "teks-status-tes gagal";
+          }
+          if (btnRegen) btnRegen.disabled = false;
+        }
+        tampilkanToast({
+          tipe: "gagal",
+          judul: "Gagal Menyusun Ulang",
+          pesan: `${judulSesi}: ${payload.error}`,
+          durasiMs: 10000,
+        });
+        return;
+      }
+      if (payload.sessionId && stateApp.sesiArsipTerpilih === payload.sessionId) {
+        bukaDetailArsip(payload.sessionId, {
+          teks: "Rangkuman berhasil disusun ulang.",
+          tipe: "sukses",
+        });
+      }
+      const panelArsipAktif = Boolean(
+        el("panel-arsip") && el("panel-arsip").classList.contains("aktif")
+      );
+      const sedangLihatDetail =
+        panelArsipAktif &&
+        Boolean(payload.sessionId) &&
+        stateApp.sesiArsipTerpilih === payload.sessionId;
+      tampilkanToast({
+        tipe: "sukses",
+        judul: "Rangkuman Diperbarui",
+        pesan: `${judulSesi} berhasil disusun ulang.`,
+        aksiLabel: payload.sessionId && !sedangLihatDetail ? "Lihat Notulen" : "",
+        onAksi:
+          payload.sessionId && !sedangLihatDetail
+            ? () => {
+                pindahTab("arsip");
+                bukaDetailArsip(payload.sessionId);
+              }
+            : null,
+      });
+      return;
+    }
+
     if (payload.error) {
       tampilkanToast({
         tipe: "gagal",
         judul: "Rangkuman Gagal",
         pesan: `${judulSesi}: ${payload.error}`,
         durasiMs: 12000,
-      });
-      return;
-    }
-
-    if (payload.regenerated) {
-      if (stateApp.sedangRegenerateLokal === payload.sessionId) {
-        return;
-      }
-      tampilkanToast({
-        tipe: "sukses",
-        judul: "Rangkuman Diperbarui",
-        pesan: `${judulSesi} berhasil disusun ulang.`,
-        aksiLabel: payload.sessionId ? "Lihat Notulen" : "",
-        onAksi: payload.sessionId
-          ? () => {
-              pindahTab("arsip");
-              bukaDetailArsip(payload.sessionId);
-            }
-          : null,
       });
       return;
     }
@@ -966,10 +1069,33 @@ async function bukaDetailArsip(sessionId, pesanStatus = null) {
       }
     });
 
+    const sedangRegenBackend = Boolean(detail.sedangRegenerate);
+    const pesanRegenBackend =
+      detail.progresRegenerate && detail.progresRegenerate.pesan
+        ? String(detail.progresRegenerate.pesan)
+        : "";
+    if (sedangRegenBackend) {
+      stateApp.sesiSedangRegenerate.add(sesi.id);
+      if (pesanRegenBackend) {
+        stateApp.progresRegenerate[sesi.id] = pesanRegenBackend;
+      }
+    } else {
+      stateApp.sesiSedangRegenerate.delete(sesi.id);
+      delete stateApp.progresRegenerate[sesi.id];
+    }
+
     const stAwal = el("statusAksiDetail");
     if (pesanStatus && pesanStatus.teks) {
       stAwal.textContent = pesanStatus.teks;
       stAwal.className = `teks-status-tes ${pesanStatus.tipe || "sukses"}`;
+    } else if (sedangRegenBackend) {
+      const btnRegen = el("btnRegenerateDetail");
+      if (btnRegen) btnRegen.disabled = true;
+      stAwal.textContent =
+        pesanRegenBackend ||
+        stateApp.progresRegenerate[sesi.id] ||
+        "Menyusun ulang rangkuman dari transkrip penuh...";
+      stAwal.className = "teks-status-tes";
     }
 
     el("btnSyncGdocsDetail").addEventListener("click", async () => {
@@ -1033,34 +1159,46 @@ async function bukaDetailArsip(sessionId, pesanStatus = null) {
     el("btnRegenerateDetail").addEventListener("click", async () => {
       const btn = el("btnRegenerateDetail");
       const st = el("statusAksiDetail");
+      const teksAwal = "Memulai penyusunan ulang rangkuman...";
       btn.disabled = true;
-      stateApp.sedangRegenerateLokal = sesi.id;
-      st.textContent = "Menyusun ulang rangkuman dari transkrip penuh...";
+      stateApp.sesiSedangRegenerate.add(sesi.id);
+      st.textContent = teksAwal;
       st.className = "teks-status-tes";
       try {
-        await apiFetch(`/api/sessions/${encodeURIComponent(sesi.id)}/regenerate`, { method: "POST" });
-        await bukaDetailArsip(sesi.id, {
-          teks: "Rangkuman berhasil disusun ulang.",
-          tipe: "sukses",
-        });
-        await muatDaftarArsip();
-        tampilkanToast({
-          tipe: "sukses",
-          judul: "Rangkuman Diperbarui",
-          pesan: `${sesi.judul} berhasil dirangkum ulang.`,
-        });
+        const res = await apiFetch(
+          `/api/sessions/${encodeURIComponent(sesi.id)}/regenerate`,
+          { method: "POST" }
+        );
+        if (
+          res &&
+          res.progres &&
+          res.progres.pesan &&
+          stateApp.sesiSedangRegenerate.has(sesi.id) &&
+          stateApp.sesiArsipTerpilih === sesi.id
+        ) {
+          const stAktif = el("statusAksiDetail");
+          if (stAktif && stAktif.textContent === teksAwal) {
+            stAktif.textContent = res.progres.pesan;
+          }
+        }
       } catch (err) {
-        st.textContent = err.message;
-        st.className = "teks-status-tes gagal";
-        btn.disabled = false;
+        stateApp.sesiSedangRegenerate.delete(sesi.id);
+        delete stateApp.progresRegenerate[sesi.id];
+        if (stateApp.sesiArsipTerpilih === sesi.id) {
+          const stAktif = el("statusAksiDetail");
+          const btnAktif = el("btnRegenerateDetail");
+          if (stAktif) {
+            stAktif.textContent = err.message;
+            stAktif.className = "teks-status-tes gagal";
+          }
+          if (btnAktif) btnAktif.disabled = false;
+        }
         tampilkanToast({
           tipe: "gagal",
           judul: "Gagal Menyusun Ulang",
           pesan: err.message,
           durasiMs: 10000,
         });
-      } finally {
-        stateApp.sedangRegenerateLokal = null;
       }
     });
 

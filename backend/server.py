@@ -24,7 +24,7 @@ from backend.config import (
 )
 from backend.database import DatabaseNotulen
 from backend.gdocs_exporter import PengirimGoogleDocs
-from backend.session_manager import ManajerSesi
+from backend.session_manager import ErrorKonflikSesi, ManajerSesi
 from backend.stt_worker import WorkerTranskrip
 from backend.summarizer import PerangkumNotulen
 
@@ -320,6 +320,8 @@ def buatApp(
             "importantAlerts": db.ambilImportantAlerts(sessionId),
             "chunks": db.daftarChunkSesi(sessionId),
             "qaHistory": db.ambilRiwayatTanya(sessionId),
+            "sedangRegenerate": manajer.sedangRegenerate(sessionId),
+            "progresRegenerate": manajer.ambilProgresRegenerate(sessionId),
         }
 
     @app.get("/api/sessions/{sessionId}/markdown")
@@ -338,10 +340,11 @@ def buatApp(
     @app.post("/api/sessions/{sessionId}/regenerate")
     async def apiRegenerate(sessionId: str):
         try:
-            sesi = await manajer.buatUlangRangkuman(sessionId)
-            return {"ok": True, "sesi": sesi}
+            return await manajer.mulaiBuatUlangRangkuman(sessionId)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ErrorKonflikSesi as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/sessions/{sessionId}/gdocs")
     async def apiSyncGdocs(sessionId: str, payload: PayloadGdocsSync):
@@ -349,7 +352,12 @@ def buatApp(
             res = await manajer.sinkronKeGoogleDocs(sessionId, mode=payload.mode)
             return res
         except ValueError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            kode = 404 if "tidak ditemukan" in str(exc).lower() else 502
+            raise HTTPException(status_code=kode, detail=str(exc)) from exc
+        except ErrorKonflikSesi as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (ErrorKonfigurasiAI, ErrorRateLimit, ErrorKoneksiAI) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.post("/api/sessions/{sessionId}/ask")
     async def apiTanyaNotulen(sessionId: str, payload: PayloadTanyaNotulen):
@@ -385,10 +393,11 @@ def buatApp(
         if (
             sesi.get("status") in ("RECORDING", "FINALIZING")
             or manajer.ambilStatusSnapshot().get("sesiId") == sessionId
+            or manajer.sedangRegenerate(sessionId)
         ):
             raise HTTPException(
                 status_code=409,
-                detail="Sesi sedang aktif atau diproses. Hentikan rekaman terlebih dahulu sebelum menghapus.",
+                detail="Sesi sedang aktif, diproses, atau disusun ulang rangkumannya. Tunggu hingga selesai sebelum menghapus.",
             )
         db.hapusSesi(sessionId)
         return {"ok": True}

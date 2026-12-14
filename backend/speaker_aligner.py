@@ -2,6 +2,62 @@ from __future__ import annotations
 
 import re
 
+FRASA_HALUSINASI_TUNGGAL = frozenset(
+    {
+        "tepuk tangan",
+        "tepuk berpengaruh",
+        "terima kasih telah menonton",
+        "terima kasih sudah menonton",
+        "jangan lupa like dan subscribe",
+        "thank you for watching",
+        "thanks for watching",
+        "topik",
+        "topik lanjutan",
+    }
+)
+
+
+def bersihkanNamaPembicara(nama: str) -> str:
+    bersih = re.sub(r"\s+", " ", str(nama or "")).strip()
+    if not bersih:
+        return ""
+    # pangkas nama dobel tanpa spasi dari DOM GMeet
+    if len(bersih) >= 6 and len(bersih) % 2 == 0:
+        mid = len(bersih) // 2
+        if bersih[:mid] == bersih[mid:]:
+            bersih = bersih[:mid].strip()
+    kata = bersih.split()
+    if len(kata) >= 2 and len(kata) % 2 == 0:
+        midKata = len(kata) // 2
+        if kata[:midKata] == kata[midKata:] and (len(kata) >= 4 or len(kata[0]) >= 6):
+            bersih = " ".join(kata[:midKata])
+    return bersih
+
+
+def adalahHalusinasiWhisper(item: dict) -> bool:
+    teksAsli = str(item.get("text", "")).strip()
+    if not teksAsli:
+        return True
+
+    compression = item.get("compression_ratio")
+    if isinstance(compression, (int, float)) and compression >= 2.6:
+        return True
+
+    noSpeech = item.get("no_speech_prob")
+    avgLogprob = item.get("avg_logprob")
+    if (
+        isinstance(noSpeech, (int, float))
+        and isinstance(avgLogprob, (int, float))
+        and noSpeech >= 0.85
+        and avgLogprob <= -1.0
+    ):
+        return True
+
+    teksNorm = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", teksAsli.lower())).strip()
+    if not teksNorm or teksNorm in FRASA_HALUSINASI_TUNGGAL:
+        return True
+    return False
+
 
 def _normalisasiKata(kata: str) -> str:
     return re.sub(r"[^\w]", "", kata.lower())
@@ -62,7 +118,9 @@ def tentukanPembicaraSegmen(
     for ev in speakerEvents:
         evMulai = int(ev.get("mulai_ms", ev.get("mulaiMs", 0)))
         evSelesai = int(ev.get("selesai_ms", ev.get("selesaiMs", 0)))
-        nama = str(ev.get("nama_pembicara", ev.get("namaPembicara", ""))).strip()
+        nama = bersihkanNamaPembicara(
+            str(ev.get("nama_pembicara", ev.get("namaPembicara", "")))
+        )
         if not nama:
             continue
 
@@ -102,6 +160,9 @@ def prosesSegmenWhisper(
     sudahDedupAwal = False
 
     for item in segmenWhisper:
+        # saring halusinasi lebih dulu agar segmen ucapan asli tetap kena dedup overlap
+        if adalahHalusinasiWhisper(item):
+            continue
         teksAsli = str(item.get("text", "")).strip()
         if not teksAsli:
             continue

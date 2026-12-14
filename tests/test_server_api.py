@@ -166,10 +166,18 @@ def test_keamanan_origin_token_dan_alur_end_to_end(tmp_path: Path):
         assert detail["sesi"]["gdocs_url"] == "https://docs.google.com/document/d/doc_e2e/edit"
         assert "Kubernetes" in detail["sesi"]["rangkuman_final_md"]
 
-        # regenerate menandai doc lama outdated tanpa menghapus link lama
+        # regenerate berjalan di background dan menandai doc lama outdated tanpa menghapus link lama
         regenRes = client.post(f"/api/sessions/{sesiId}/regenerate", headers=hdr)
         assert regenRes.status_code == 200
-        assert regenRes.json()["sesi"]["gdocs_status"] == "outdated"
+        assert regenRes.json()["status"] == "RUNNING"
+        for _ in range(30):
+            detail = client.get(f"/api/sessions/{sesiId}", headers=hdr).json()
+            if not detail["sedangRegenerate"] and detail["sesi"]["gdocs_status"] == "outdated":
+                break
+            time.sleep(0.05)
+        detailAfter = client.get(f"/api/sessions/{sesiId}", headers=hdr).json()
+        assert detailAfter["sesi"]["gdocs_status"] == "outdated"
+        assert detailAfter["sesi"]["gdocs_url"] == "https://docs.google.com/document/d/doc_e2e/edit"
 
 
 def test_pin_extension_via_post_proteksi_hapus_aktif_dan_code_gs(tmp_path: Path):
@@ -465,3 +473,115 @@ def test_api_tanya_notulen_live_dan_arsip_serta_catchup_instan(tmp_path: Path):
         assert delQa.status_code == 200
         assert delQa.json()["terhapus"] == 1
         assert client.get(f"/api/sessions/{sesiId}", headers=hdr).json()["qaHistory"] == []
+
+
+def test_regenerate_background_proteksi_hapus_antiduplikat_dan_tahan_gagal(tmp_path: Path):
+    import asyncio
+    import threading
+    import time
+
+    pathCfg = tmp_path / "data" / "config.json"
+    cfg = KonfigurasiApp(
+        groqApiKey="gsk_uji_9999",
+        geminiApiKey="AIza_uji_8888",
+        localToken="token_rahasia_uji",
+    )
+    simpanKonfigurasi(cfg, pathCfg)
+
+    izinSelesai = threading.Event()
+    panggilanMasuk = threading.Event()
+
+    async def aiHandlerTerkendali(request: httpx.Request) -> httpx.Response:
+        panggilanMasuk.set()
+        while not izinSelesai.is_set():
+            await asyncio.sleep(0.02)
+        if "generativelanguage.googleapis.com" in str(request.url):
+            raise httpx.ConnectError("gemini offline", request=request)
+        raise httpx.ConnectError("groq offline", request=request)
+
+    httpAi = httpx.AsyncClient(transport=httpx.MockTransport(aiHandlerTerkendali))
+    app = buatApp(
+        pathConfig=pathCfg,
+        pathData=tmp_path / "data",
+        perekamKustom=_MockPerekamServer(),  # type: ignore[arg-type]
+        klienAIKustom=KlienAI(lambda: cfg, httpClient=httpAi),
+        mulaiWorker=False,
+    )
+
+    with TestClient(app) as client:
+        hdr = {"X-Local-Token": "token_rahasia_uji"}
+        app.state.db.buatSesi("sesi-done-bg", "Uji Background Regenerate", "manual", status="COMPLETED")
+        c1 = app.state.db.tambahChunk("sesi-done-bg", 1, "loopback", "a.mp3", 0, 5000, status="done")
+        app.state.db.tambahSegmenTranskrip(
+            "sesi-done-bg",
+            c1,
+            [{"mulai_ms": 0, "selesai_ms": 3000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Tes background."}],
+        )
+        app.state.db.perbaruiSesi("sesi-done-bg", rangkuman_final_md="# Rangkuman Awal Aman")
+
+        res1 = client.post("/api/sessions/sesi-done-bg/regenerate", headers=hdr)
+        assert res1.status_code == 200
+        assert res1.json()["status"] == "RUNNING"
+        assert res1.json()["sudahBerjalan"] is False
+        assert panggilanMasuk.wait(timeout=3.0)
+
+        # klik ganda saat proses berjalan harus idempoten
+        res2 = client.post("/api/sessions/sesi-done-bg/regenerate", headers=hdr)
+        assert res2.status_code == 200
+        assert res2.json()["sudahBerjalan"] is True
+
+        # endpoint detail wajib melaporkan sedangRegenerate=True dan progres terakhir untuk sync refresh
+        detailSedang = client.get("/api/sessions/sesi-done-bg", headers=hdr).json()
+        assert detailSedang["sedangRegenerate"] is True
+        assert detailSedang["progresRegenerate"] is not None
+
+        # hapus sesi saat background regenerate berlangsung harus ditolak 409
+        delSaatRegen = client.delete("/api/sessions/sesi-done-bg", headers=hdr)
+        assert delSaatRegen.status_code == 409
+
+        # kirim Google Docs saat background regenerate berlangsung harus ditolak 409
+        gdocsSaatRegen = client.post(
+            "/api/sessions/sesi-done-bg/gdocs", headers=hdr, json={"mode": "create"}
+        )
+        assert gdocsSaatRegen.status_code == 409
+
+        # lepaskan AI agar gagal -> status COMPLETED dan rangkuman lama tetap utuh
+        izinSelesai.set()
+        for _ in range(40):
+            d = client.get("/api/sessions/sesi-done-bg", headers=hdr).json()
+            if not d["sedangRegenerate"]:
+                break
+            time.sleep(0.05)
+
+        detailAkhir = client.get("/api/sessions/sesi-done-bg", headers=hdr).json()
+        assert detailAkhir["sedangRegenerate"] is False
+        assert detailAkhir["sesi"]["status"] == "COMPLETED"
+        assert detailAkhir["sesi"]["rangkuman_final_md"] == "# Rangkuman Awal Aman"
+
+        # hapus sesi sekarang berhasil setelah background regenerate selesai
+        assert client.delete("/api/sessions/sesi-done-bg", headers=hdr).status_code == 200
+
+        # sesi FAILED yang gagal saat regenerate tetap FAILED dengan error_terakhir terbaru
+        app.state.db.buatSesi("sesi-fail-bg", "Uji Fail Background", "manual", status="FAILED")
+        c2 = app.state.db.tambahChunk("sesi-fail-bg", 1, "loopback", "b.mp3", 0, 5000, status="done")
+        app.state.db.tambahSegmenTranskrip(
+            "sesi-fail-bg",
+            c2,
+            [{"mulai_ms": 0, "selesai_ms": 3000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Tes fail."}],
+        )
+        assert client.post("/api/sessions/sesi-fail-bg/regenerate", headers=hdr).status_code == 200
+        for _ in range(40):
+            dFail = client.get("/api/sessions/sesi-fail-bg", headers=hdr).json()
+            if not dFail["sedangRegenerate"]:
+                break
+            time.sleep(0.05)
+        sesiFail = client.get("/api/sessions/sesi-fail-bg", headers=hdr).json()["sesi"]
+        assert sesiFail["status"] == "FAILED"
+        assert "Gagal terhubung" in (sesiFail.get("error_terakhir") or "")
+
+        # kirim Google Docs pada sesi FAILED (tanpa rangkuman) saat AI offline mengembalikan 502 informatif
+        gdocsFail = client.post(
+            "/api/sessions/sesi-fail-bg/gdocs", headers=hdr, json={"mode": "create"}
+        )
+        assert gdocsFail.status_code == 502
+        assert "Gagal terhubung" in gdocsFail.json()["detail"]

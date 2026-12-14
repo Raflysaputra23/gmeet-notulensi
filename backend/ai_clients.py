@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any, Callable
 import httpx
 
 from backend.config import KonfigurasiApp
+
+logger = logging.getLogger(__name__)
 
 
 class ErrorKonfigurasiAI(Exception):
@@ -19,7 +22,21 @@ class ErrorRateLimit(Exception):
 
 
 class ErrorKoneksiAI(Exception):
-    pass
+    def __init__(self, pesan: str, jaringanPutus: bool = False) -> None:
+        super().__init__(pesan)
+        self.jaringanPutus = jaringanPutus
+
+
+def _kirimProgres(
+    onProgres: Callable[[dict[str, Any]], None] | None,
+    **info: Any,
+) -> None:
+    if onProgres is None:
+        return
+    try:
+        onProgres(dict(info))
+    except Exception:
+        pass
 
 
 def _parseRetryAfter(headers: httpx.Headers) -> float | None:
@@ -106,6 +123,8 @@ class KlienAI:
         userPrompt: str,
         jsonMode: bool = False,
         temperature: float = 0.2,
+        timeoutDetik: float = 60.0,
+        onProgres: Callable[[dict[str, Any]], None] | None = None,
     ) -> str:
         cfg = self._ambilConfig()
         apiKey = cfg.groqApiKey.strip()
@@ -124,10 +143,78 @@ class KlienAI:
         )
 
         tutupClient = self._httpClientEksternal is None
-        client = self._buatClient(timeoutDetik=90.0)
+        client = self._buatClient(timeoutDetik=timeoutDetik)
         errorTerakhir: Exception | None = None
+        errorRateLimit: ErrorRateLimit | None = None
+        adaNonRateLimitError = False
+
+        def ekstrakTeksGroq(respObj: httpx.Response) -> str:
+            try:
+                data = respObj.json()
+                return str(data["choices"][0]["message"]["content"] or "").strip()
+            except (ValueError, KeyError, IndexError, TypeError):
+                return ""
+
+        async def kirimRequestGroq(model: str, body: dict[str, Any]) -> httpx.Response | None:
+            nonlocal errorTerakhir, adaNonRateLimitError
+            try:
+                return await client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {apiKey}",
+                        "Content-Type": "application/json",
+                    },
+                    json=body,
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                logger.warning("Koneksi Groq (%s) putus: %s", model, exc)
+                _kirimProgres(
+                    onProgres,
+                    tahap="fallback",
+                    provider="groq",
+                    model=model,
+                    pesan=f"Koneksi ke Groq ({model}) terputus.",
+                )
+                raise ErrorKoneksiAI(
+                    f"Gagal terhubung ke Groq LLM ({model}): {exc}",
+                    jaringanPutus=True,
+                ) from exc
+            except httpx.TimeoutException:
+                logger.warning("Groq (%s) timeout setelah %d detik.", model, int(timeoutDetik))
+                _kirimProgres(
+                    onProgres,
+                    tahap="fallback",
+                    provider="groq",
+                    model=model,
+                    pesan=f"Groq ({model}) timeout setelah {int(timeoutDetik)} detik, mencoba model cadangan...",
+                )
+                errorTerakhir = ErrorKoneksiAI(
+                    f"Groq ({model}) timeout setelah {int(timeoutDetik)} detik."
+                )
+                adaNonRateLimitError = True
+                return None
+            except httpx.HTTPError as exc:
+                logger.warning("Error HTTP Groq (%s): %s", model, exc)
+                _kirimProgres(
+                    onProgres,
+                    tahap="fallback",
+                    provider="groq",
+                    model=model,
+                    pesan=f"Groq ({model}) gagal terhubung, mencoba model cadangan...",
+                )
+                errorTerakhir = ErrorKoneksiAI(f"Gagal terhubung ke Groq LLM ({model}): {exc}")
+                adaNonRateLimitError = True
+                return None
+
         try:
             for model in kandidatModel:
+                _kirimProgres(
+                    onProgres,
+                    tahap="coba_model",
+                    provider="groq",
+                    model=model,
+                    pesan=f"Mencoba Groq ({model})...",
+                )
                 payload: dict[str, Any] = {
                     "model": model,
                     "messages": [
@@ -139,52 +226,107 @@ class KlienAI:
                 if jsonMode:
                     payload["response_format"] = {"type": "json_object"}
 
-                try:
-                    resp = await client.post(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        headers={
-                            "Authorization": f"Bearer {apiKey}",
-                            "Content-Type": "application/json",
-                        },
-                        json=payload,
+                resp = await kirimRequestGroq(model, payload)
+                if resp is None:
+                    continue
+
+                if resp.status_code in (401, 403):
+                    raise ErrorKonfigurasiAI("Groq API key tidak valid.")
+
+                if resp.status_code == 400 and jsonMode:
+                    # lepas response_format untuk semua 400 agar json_validate_failed ikut tertangani
+                    logger.warning("Groq (%s) menolak mode JSON (400), mencoba ulang tanpa mode JSON ketat.", model)
+                    _kirimProgres(
+                        onProgres,
+                        tahap="retry_json",
+                        provider="groq",
+                        model=model,
+                        pesan=f"Groq ({model}) menolak mode JSON (400), mencoba ulang tanpa mode JSON ketat...",
                     )
-                except httpx.HTTPError as exc:
-                    raise ErrorKoneksiAI(f"Gagal terhubung ke Groq LLM: {exc}") from exc
+                    payload.pop("response_format", None)
+                    respRetry = await kirimRequestGroq(model, payload)
+                    if respRetry is None:
+                        continue
+                    resp = respRetry
+                    if resp.status_code in (401, 403):
+                        raise ErrorKonfigurasiAI("Groq API key tidak valid.")
 
                 if resp.status_code == 404:
+                    logger.info("Model Groq %s tidak tersedia (404).", model)
                     errorTerakhir = ErrorKonfigurasiAI(f"Model Groq {model} tidak tersedia.")
                     continue
                 if resp.status_code == 429:
-                    raise ErrorRateLimit(
-                        "Groq LLM rate limit tercapai.",
-                        retryAfter=_parseRetryAfter(resp.headers),
+                    retryAfter = _parseRetryAfter(resp.headers)
+                    err429 = ErrorRateLimit(
+                        f"Groq LLM ({model}) rate limit tercapai.",
+                        retryAfter=retryAfter,
                     )
-                if resp.status_code in (401, 403):
-                    raise ErrorKonfigurasiAI("Groq API key tidak valid.")
+                    logger.warning("Groq (%s) rate limit (429).", model)
+                    _kirimProgres(
+                        onProgres,
+                        tahap="fallback",
+                        provider="groq",
+                        model=model,
+                        pesan=f"Groq ({model}) mencapai batas rate limit (429), mencoba model cadangan...",
+                    )
+                    if errorRateLimit is None or (
+                        retryAfter is not None
+                        and (errorRateLimit.retryAfter is None or retryAfter < errorRateLimit.retryAfter)
+                    ):
+                        errorRateLimit = err429
+                    errorTerakhir = err429
+                    continue
                 if resp.status_code >= 500:
-                    raise ErrorKoneksiAI(f"Server Groq LLM error ({resp.status_code}).")
+                    logger.warning("Server Groq (%s) bermasalah (%d).", model, resp.status_code)
+                    _kirimProgres(
+                        onProgres,
+                        tahap="fallback",
+                        provider="groq",
+                        model=model,
+                        pesan=f"Groq ({model}) gagal ({resp.status_code}), mencoba model cadangan...",
+                    )
+                    errorTerakhir = ErrorKoneksiAI(
+                        f"Server Groq ({model}) bermasalah ({resp.status_code})."
+                    )
+                    adaNonRateLimitError = True
+                    continue
                 if resp.status_code >= 400:
-                    if jsonMode and "response_format" in resp.text:
-                        payload.pop("response_format", None)
-                        resp = await client.post(
-                            "https://api.groq.com/openai/v1/chat/completions",
-                            headers={
-                                "Authorization": f"Bearer {apiKey}",
-                                "Content-Type": "application/json",
-                            },
-                            json=payload,
-                        )
-                        if resp.status_code < 400:
-                            data = resp.json()
-                            return data["choices"][0]["message"]["content"]
-                    raise ErrorKoneksiAI(f"Groq LLM error ({resp.status_code}): {resp.text[:250]}")
+                    logger.warning("Groq (%s) error %d: %s", model, resp.status_code, resp.text[:200])
+                    _kirimProgres(
+                        onProgres,
+                        tahap="fallback",
+                        provider="groq",
+                        model=model,
+                        pesan=f"Groq ({model}) gagal ({resp.status_code}), mencoba model cadangan...",
+                    )
+                    errorTerakhir = ErrorKoneksiAI(
+                        f"Groq ({model}) error ({resp.status_code}): {resp.text[:250]}"
+                    )
+                    adaNonRateLimitError = True
+                    continue
 
-                data = resp.json()
-                return data["choices"][0]["message"]["content"]
+                teks = ekstrakTeksGroq(resp)
+                if not teks:
+                    logger.warning("Jawaban Groq (%s) kosong atau tidak valid.", model)
+                    _kirimProgres(
+                        onProgres,
+                        tahap="fallback",
+                        provider="groq",
+                        model=model,
+                        pesan=f"Jawaban Groq ({model}) kosong, mencoba model cadangan...",
+                    )
+                    errorTerakhir = ErrorKoneksiAI(
+                        f"Jawaban Groq ({model}) kosong atau tidak valid."
+                    )
+                    adaNonRateLimitError = True
+                    continue
+                return teks
         finally:
             if tutupClient:
                 await client.aclose()
 
+        if errorRateLimit is not None and not adaNonRateLimitError:
+            raise errorRateLimit
         raise errorTerakhir or ErrorKonfigurasiAI("Tidak ada model Groq LLM yang tersedia.")
 
     async def panggilGemini(
@@ -193,6 +335,8 @@ class KlienAI:
         userPrompt: str,
         jsonMode: bool = False,
         temperature: float = 0.2,
+        timeoutDetik: float = 60.0,
+        onProgres: Callable[[dict[str, Any]], None] | None = None,
     ) -> str:
         cfg = self._ambilConfig()
         apiKey = cfg.geminiApiKey.strip()
@@ -211,10 +355,83 @@ class KlienAI:
         )
 
         tutupClient = self._httpClientEksternal is None
-        client = self._buatClient(timeoutDetik=150.0)
+        client = self._buatClient(timeoutDetik=timeoutDetik)
         errorTerakhir: Exception | None = None
+        errorRateLimit: ErrorRateLimit | None = None
+        adaNonRateLimitError = False
+
+        def ekstrakTeksGemini(respObj: httpx.Response) -> str:
+            try:
+                data = respObj.json()
+                kandidat = data.get("candidates") or []
+                if not kandidat:
+                    return ""
+                bagian = kandidat[0].get("content", {}).get("parts", [])
+                return "".join(str(p.get("text", "")) for p in bagian).strip()
+            except (ValueError, KeyError, IndexError, TypeError):
+                return ""
+
+        async def kirimRequestGemini(model: str, url: str, body: dict[str, Any]) -> httpx.Response | None:
+            nonlocal errorTerakhir, adaNonRateLimitError
+            try:
+                # kirim api key lewat header agar tidak pernah muncul di URL log
+                return await client.post(
+                    url,
+                    headers={
+                        "x-goog-api-key": apiKey,
+                        "Content-Type": "application/json",
+                    },
+                    json=body,
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                logger.warning("Koneksi Gemini (%s) putus: %s", model, exc)
+                _kirimProgres(
+                    onProgres,
+                    tahap="fallback",
+                    provider="gemini",
+                    model=model,
+                    pesan=f"Koneksi ke Gemini ({model}) terputus.",
+                )
+                raise ErrorKoneksiAI(
+                    f"Gagal terhubung ke Gemini API ({model}): {exc}",
+                    jaringanPutus=True,
+                ) from exc
+            except httpx.TimeoutException:
+                logger.warning("Gemini (%s) timeout setelah %d detik.", model, int(timeoutDetik))
+                _kirimProgres(
+                    onProgres,
+                    tahap="fallback",
+                    provider="gemini",
+                    model=model,
+                    pesan=f"Gemini ({model}) timeout setelah {int(timeoutDetik)} detik, mencoba model cadangan...",
+                )
+                errorTerakhir = ErrorKoneksiAI(
+                    f"Gemini ({model}) timeout setelah {int(timeoutDetik)} detik."
+                )
+                adaNonRateLimitError = True
+                return None
+            except httpx.HTTPError as exc:
+                logger.warning("Error HTTP Gemini (%s): %s", model, exc)
+                _kirimProgres(
+                    onProgres,
+                    tahap="fallback",
+                    provider="gemini",
+                    model=model,
+                    pesan=f"Gemini ({model}) gagal terhubung, mencoba model cadangan...",
+                )
+                errorTerakhir = ErrorKoneksiAI(f"Gagal terhubung ke Gemini API ({model}): {exc}")
+                adaNonRateLimitError = True
+                return None
+
         try:
             for model in kandidatModel:
+                _kirimProgres(
+                    onProgres,
+                    tahap="coba_model",
+                    provider="gemini",
+                    model=model,
+                    pesan=f"Mencoba Gemini ({model})...",
+                )
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
                 genConfig: dict[str, Any] = {"temperature": temperature}
                 if jsonMode:
@@ -225,47 +442,112 @@ class KlienAI:
                     "contents": [{"role": "user", "parts": [{"text": userPrompt}]}],
                     "generationConfig": genConfig,
                 }
-                try:
-                    # kirim api key lewat header agar tidak pernah muncul di URL log
-                    resp = await client.post(
-                        url,
-                        headers={
-                            "x-goog-api-key": apiKey,
-                            "Content-Type": "application/json",
-                        },
-                        json=payload,
+
+                resp = await kirimRequestGemini(model, url, payload)
+                if resp is None:
+                    continue
+
+                if resp.status_code in (401, 403):
+                    raise ErrorKonfigurasiAI("Gemini API key tidak valid atau akses ditolak.")
+
+                if resp.status_code == 400 and jsonMode:
+                    logger.warning("Gemini (%s) menolak mode JSON (400), mencoba ulang tanpa mode JSON ketat.", model)
+                    _kirimProgres(
+                        onProgres,
+                        tahap="retry_json",
+                        provider="gemini",
+                        model=model,
+                        pesan=f"Gemini ({model}) menolak mode JSON (400), mencoba ulang tanpa mode JSON ketat...",
                     )
-                except httpx.HTTPError as exc:
-                    raise ErrorKoneksiAI(f"Gagal terhubung ke Gemini API: {exc}") from exc
+                    genConfig.pop("responseMimeType", None)
+                    respRetry = await kirimRequestGemini(model, url, payload)
+                    if respRetry is None:
+                        continue
+                    resp = respRetry
+                    if resp.status_code in (401, 403):
+                        raise ErrorKonfigurasiAI("Gemini API key tidak valid atau akses ditolak.")
 
                 if resp.status_code == 404:
+                    logger.info("Model Gemini %s tidak ditemukan (404).", model)
+                    _kirimProgres(
+                        onProgres,
+                        tahap="fallback",
+                        provider="gemini",
+                        model=model,
+                        pesan=f"Model Gemini ({model}) tidak ditemukan (404), mencoba model cadangan...",
+                    )
                     errorTerakhir = ErrorKonfigurasiAI(f"Model Gemini {model} tidak ditemukan.")
                     continue
                 if resp.status_code == 429:
-                    raise ErrorRateLimit(
-                        "Gemini API rate limit tercapai.",
-                        retryAfter=_parseRetryAfter(resp.headers),
+                    retryAfter = _parseRetryAfter(resp.headers)
+                    err429 = ErrorRateLimit(
+                        f"Gemini API ({model}) rate limit tercapai.",
+                        retryAfter=retryAfter,
                     )
-                if resp.status_code in (401, 403):
-                    raise ErrorKonfigurasiAI("Gemini API key tidak valid atau akses ditolak.")
+                    logger.warning("Gemini (%s) rate limit (429).", model)
+                    _kirimProgres(
+                        onProgres,
+                        tahap="fallback",
+                        provider="gemini",
+                        model=model,
+                        pesan=f"Gemini ({model}) mencapai batas rate limit (429), mencoba model cadangan...",
+                    )
+                    if errorRateLimit is None or (
+                        retryAfter is not None
+                        and (errorRateLimit.retryAfter is None or retryAfter < errorRateLimit.retryAfter)
+                    ):
+                        errorRateLimit = err429
+                    errorTerakhir = err429
+                    continue
                 if resp.status_code >= 500:
-                    raise ErrorKoneksiAI(f"Server Gemini API error ({resp.status_code}).")
+                    logger.warning("Server Gemini (%s) bermasalah (%d).", model, resp.status_code)
+                    _kirimProgres(
+                        onProgres,
+                        tahap="fallback",
+                        provider="gemini",
+                        model=model,
+                        pesan=f"Gemini ({model}) gagal ({resp.status_code}), mencoba model cadangan...",
+                    )
+                    errorTerakhir = ErrorKoneksiAI(
+                        f"Server Gemini ({model}) bermasalah ({resp.status_code})."
+                    )
+                    adaNonRateLimitError = True
+                    continue
                 if resp.status_code >= 400:
-                    raise ErrorKoneksiAI(f"Gemini API error ({resp.status_code}): {resp.text[:250]}")
+                    logger.warning("Gemini (%s) error %d: %s", model, resp.status_code, resp.text[:200])
+                    _kirimProgres(
+                        onProgres,
+                        tahap="fallback",
+                        provider="gemini",
+                        model=model,
+                        pesan=f"Gemini ({model}) gagal ({resp.status_code}), mencoba model cadangan...",
+                    )
+                    errorTerakhir = ErrorKoneksiAI(
+                        f"Gemini ({model}) error ({resp.status_code}): {resp.text[:250]}"
+                    )
+                    adaNonRateLimitError = True
+                    continue
 
-                data = resp.json()
-                kandidat = data.get("candidates") or []
-                if not kandidat:
-                    raise ErrorKoneksiAI("Gemini tidak mengembalikan jawaban.")
-                bagian = kandidat[0].get("content", {}).get("parts", [])
-                teks = "".join(str(p.get("text", "")) for p in bagian).strip()
+                teks = ekstrakTeksGemini(resp)
                 if not teks:
-                    raise ErrorKoneksiAI("Jawaban Gemini kosong.")
+                    logger.warning("Jawaban Gemini (%s) kosong atau kandidat tidak ada.", model)
+                    _kirimProgres(
+                        onProgres,
+                        tahap="fallback",
+                        provider="gemini",
+                        model=model,
+                        pesan=f"Jawaban Gemini ({model}) kosong, mencoba model cadangan...",
+                    )
+                    errorTerakhir = ErrorKoneksiAI(f"Jawaban Gemini ({model}) kosong.")
+                    adaNonRateLimitError = True
+                    continue
                 return teks
         finally:
             if tutupClient:
                 await client.aclose()
 
+        if errorRateLimit is not None and not adaNonRateLimitError:
+            raise errorRateLimit
         raise errorTerakhir or ErrorKonfigurasiAI("Tidak ada model Gemini yang tersedia.")
 
     async def tesKoneksiGroq(self) -> dict[str, Any]:

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from backend.audio_recorder import PerekamAudio
-from backend.session_manager import ManajerSesi
+from backend.session_manager import ErrorKonflikSesi, ManajerSesi
 
 
 class _MockPerekam:
@@ -343,4 +343,275 @@ async def test_notifikasi_desktop_dan_payload_sse_selesai(dbUji, configUji, tmp_
         assert len(notifikasiIkon[0][0]) <= 60
         assert len(notifikasiIkon[0][1]) <= 240
     finally:
+        await manajer.hentikanBackgroundTasks()
+
+
+@pytest.mark.asyncio
+async def test_progres_sse_realtime_dan_log_error_permanen(
+    dbUji, configUji, tmp_path: Path, caplog
+):
+    import logging
+
+    class _PerangkumProgres:
+        def __init__(self):
+            self.harusGagal = False
+
+        async def buatLiveCatchup(self, sessionId: str):
+            return None
+
+        async def buatRangkumanFinal(self, sessionId: str, onProgres=None):
+            if onProgres:
+                onProgres(
+                    {
+                        "tahap": "coba_model",
+                        "provider": "gemini",
+                        "model": "gemini-3.8-flash",
+                        "percobaan": 1,
+                        "maksPercobaan": 2,
+                        "pesan": "Percobaan 1/2: Mencoba Gemini (gemini-3.8-flash)...",
+                    }
+                )
+            await asyncio.sleep(0.05)
+            if self.harusGagal:
+                raise RuntimeError("Simulasi semua model gagal")
+            if onProgres:
+                onProgres(
+                    {
+                        "tahap": "simpan",
+                        "pesan": "Menyimpan hasil rangkuman...",
+                    }
+                )
+            return {
+                "sessionId": sessionId,
+                "dataRangkuman": {"ringkasanSingkat": "OK"},
+                "markdown": "# OK",
+                "pathMarkdown": "ok.md",
+            }
+
+    perangkum = _PerangkumProgres()
+    manajer = ManajerSesi(
+        db=dbUji,
+        perekam=_MockPerekam(),  # type: ignore[arg-type]
+        perangkum=perangkum,  # type: ignore[arg-type]
+        pengirimGdocs=_MockGdocs(),  # type: ignore[arg-type]
+        ambilConfig=lambda: configUji,
+        folderAudio=tmp_path / "audio",
+        gracePeriodDetik=20.0,
+    )
+    manajer.mulaiBackgroundTasks()
+
+    eventSse: list[dict] = []
+
+    async def dengarkan():
+        async for ev in manajer.langgananEvent():
+            eventSse.append(ev)
+
+    taskSse = asyncio.create_task(dengarkan())
+    try:
+        await asyncio.sleep(0.02)
+        res = await manajer.mulaiManual("Rapat Progres")
+        sid = res["sesiId"]
+        await manajer.hentikanSesiAktif(dariManual=True)
+
+        # tunggu sampai kembali IDLE setelah finalisasi
+        for _ in range(30):
+            if manajer.ambilStatusSnapshot()["status"] == "IDLE":
+                break
+            await asyncio.sleep(0.03)
+
+        assert manajer.ambilStatusSnapshot()["progresFinalisasi"] is None
+        eventProgres = [e for e in eventSse if e["tipe"] == "progres_rangkuman"]
+        assert any(
+            e["data"]["sumber"] == "finalisasi" and "gemini-3.8-flash" in e["data"]["pesan"]
+            for e in eventProgres
+        )
+
+        # uji regenerate juga mengirim progres_rangkuman
+        eventSse.clear()
+        await manajer.buatUlangRangkuman(sid)
+        await asyncio.sleep(0.05)
+        eventRegen = [e for e in eventSse if e["tipe"] == "progres_rangkuman"]
+        assert any(e["data"]["sumber"] == "regenerate" for e in eventRegen)
+
+        # uji gagal finalisasi mencatat error permanen di logger dan status FAILED
+        perangkum.harusGagal = True
+        with caplog.at_level(logging.ERROR):
+            resGagal = await manajer.mulaiManual("Rapat Error Log")
+            sidGagal = resGagal["sesiId"]
+            await manajer.hentikanSesiAktif(dariManual=True)
+            for _ in range(30):
+                if manajer.ambilStatusSnapshot()["status"] == "IDLE":
+                    break
+                await asyncio.sleep(0.03)
+
+        sesiGagal = dbUji.ambilSesi(sidGagal)
+        assert sesiGagal is not None
+        assert sesiGagal["status"] == "FAILED"
+        assert "Simulasi semua model gagal" in (sesiGagal.get("error_terakhir") or "")
+        assert any("Simulasi semua model gagal" in rec.message for rec in caplog.records)
+    finally:
+        taskSse.cancel()
+        try:
+            await taskSse
+        except asyncio.CancelledError:
+            pass
+        await manajer.hentikanBackgroundTasks()
+
+
+@pytest.mark.asyncio
+async def test_regenerate_background_idempoten_proteksi_status_dan_tahan_gagal(
+    dbUji, configUji, tmp_path: Path
+):
+    gateMulai = asyncio.Event()
+    gateLanjut = asyncio.Event()
+
+    class _PerangkumTerkendali:
+        def __init__(self):
+            self.panggilan = 0
+            self.harusGagal = False
+
+        async def buatLiveCatchup(self, sessionId: str):
+            return None
+
+        async def buatRangkumanFinal(self, sessionId: str, onProgres=None):
+            self.panggilan += 1
+            if onProgres:
+                onProgres(
+                    {
+                        "tahap": "coba_model",
+                        "provider": "gemini",
+                        "model": "gemini-3.8-flash",
+                        "pesan": "Percobaan 1/2: Mencoba Gemini (gemini-3.8-flash)...",
+                    }
+                )
+            gateMulai.set()
+            await gateLanjut.wait()
+            if self.harusGagal:
+                raise RuntimeError("AI gagal di background")
+            return {
+                "sessionId": sessionId,
+                "dataRangkuman": {"ringkasanSingkat": "Baru"},
+                "markdown": "# Rangkuman Baru",
+                "pathMarkdown": "baru.md",
+            }
+
+    perangkum = _PerangkumTerkendali()
+    manajer = ManajerSesi(
+        db=dbUji,
+        perekam=_MockPerekam(),  # type: ignore[arg-type]
+        perangkum=perangkum,  # type: ignore[arg-type]
+        pengirimGdocs=_MockGdocs(),  # type: ignore[arg-type]
+        ambilConfig=lambda: configUji,
+        folderAudio=tmp_path / "audio",
+        gracePeriodDetik=20.0,
+    )
+    notifikasiMasuk: list[tuple[str, str]] = []
+    eventSse: list[dict] = []
+    manajer.pasangNotifikasiDesktop(lambda j, p: notifikasiMasuk.append((j, p)))
+    manajer.mulaiBackgroundTasks()
+
+    async def dengarkan():
+        async for ev in manajer.langgananEvent():
+            eventSse.append(ev)
+
+    taskSse = asyncio.create_task(dengarkan())
+    try:
+        await asyncio.sleep(0.02)
+        dbUji.buatSesi("sesi-done", "Sesi Selesai Lama", "manual", status="COMPLETED")
+        dbUji.perbaruiSesi("sesi-done", rangkuman_final_md="# Rangkuman Lama Aman")
+
+        # mulai regenerate background: status global tetap IDLE
+        res1 = await manajer.mulaiBuatUlangRangkuman("sesi-done")
+        assert res1["ok"] is True
+        assert res1["status"] == "RUNNING"
+        assert res1["sudahBerjalan"] is False
+        await gateMulai.wait()
+
+        snap = manajer.ambilStatusSnapshot()
+        assert snap["status"] == "IDLE"
+        assert manajer.sedangRegenerate("sesi-done") is True
+        assert "sesi-done" in snap["progresRegenerate"]
+
+        # klik ganda saat masih berjalan -> idempoten (tidak bikin task ke-2)
+        res2 = await manajer.mulaiBuatUlangRangkuman("sesi-done")
+        assert res2["sudahBerjalan"] is True
+        assert perangkum.panggilan == 1
+
+        # saat gagal pada sesi COMPLETED, rangkuman lama & status COMPLETED tidak boleh tertimpa FAILED
+        perangkum.harusGagal = True
+        gateLanjut.set()
+        for _ in range(30):
+            if not manajer.sedangRegenerate("sesi-done"):
+                break
+            await asyncio.sleep(0.02)
+
+        sesiTetapAman = dbUji.ambilSesi("sesi-done")
+        assert sesiTetapAman is not None
+        assert sesiTetapAman["status"] == "COMPLETED"
+        assert sesiTetapAman["rangkuman_final_md"] == "# Rangkuman Lama Aman"
+        assert manajer.ambilProgresRegenerate("sesi-done") is None
+        assert any(
+            e["tipe"] == "sesi_selesai"
+            and e["data"].get("regenerated") is True
+            and "AI gagal di background" in str(e["data"].get("error") or "")
+            for e in eventSse
+        )
+        assert any("Rangkuman Ulang Gagal" in j for j, _ in notifikasiMasuk)
+
+        # gagal pada sesi FAILED harus memperbarui error_terakhir
+        dbUji.buatSesi("sesi-gagal-awal", "Sesi Gagal Awal", "manual", status="FAILED")
+        gateMulai.clear()
+        await manajer.mulaiBuatUlangRangkuman("sesi-gagal-awal")
+        for _ in range(30):
+            if not manajer.sedangRegenerate("sesi-gagal-awal"):
+                break
+            await asyncio.sleep(0.02)
+        sesiGagalUpdate = dbUji.ambilSesi("sesi-gagal-awal")
+        assert sesiGagalUpdate is not None
+        assert sesiGagalUpdate["status"] == "FAILED"
+        assert "AI gagal di background" in (sesiGagalUpdate.get("error_terakhir") or "")
+
+        # saat regenerate berlangsung, sinkronKeGoogleDocs wajib menolak dengan ErrorKonflikSesi
+        dbUji.buatSesi("sesi-konflik-gdocs", "Uji Konflik GDocs", "manual", status="COMPLETED")
+        gateMulai.clear()
+        gateLanjut.clear()
+        perangkum.harusGagal = False
+        await manajer.mulaiBuatUlangRangkuman("sesi-konflik-gdocs")
+        await gateMulai.wait()
+        with pytest.raises(ErrorKonflikSesi):
+            await manajer.sinkronKeGoogleDocs("sesi-konflik-gdocs")
+        gateLanjut.set()
+        for _ in range(30):
+            if not manajer.sedangRegenerate("sesi-konflik-gdocs"):
+                break
+            await asyncio.sleep(0.02)
+
+        # sesi hasil pulihkanSaatMulai wajib menolak regenerate hingga pemulihan selesai
+        dbUji.buatSesi("sesi-pulih", "Sesi Pulih Crash", "gmeet", status="RECORDING")
+        gateMulai.clear()
+        gateLanjut.clear()
+        await manajer.pulihkanSaatMulai()
+        await gateMulai.wait()
+        assert "sesi-pulih" in manajer._sesiSedangFinalisasi
+        with pytest.raises(ErrorKonflikSesi):
+            await manajer.mulaiBuatUlangRangkuman("sesi-pulih")
+        gateLanjut.set()
+        for _ in range(30):
+            if "sesi-pulih" not in manajer._sesiSedangFinalisasi:
+                break
+            await asyncio.sleep(0.02)
+
+        # sesi yang sedang RECORDING wajib menolak regenerate dengan ErrorKonflikSesi
+        rec = await manajer.mulaiManual("Sesi Sedang Rekam")
+        with pytest.raises(ErrorKonflikSesi):
+            await manajer.mulaiBuatUlangRangkuman(rec["sesiId"])
+        await manajer.hentikanSesiAktif(dariManual=True)
+        await asyncio.sleep(0.1)
+    finally:
+        gateLanjut.set()
+        taskSse.cancel()
+        try:
+            await taskSse
+        except asyncio.CancelledError:
+            pass
         await manajer.hentikanBackgroundTasks()

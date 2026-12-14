@@ -2,14 +2,40 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import shutil
 from pathlib import Path
 from typing import Any, Callable
 
-from backend.ai_clients import ErrorRateLimit, KlienAI
+from backend.ai_clients import (
+    ErrorKoneksiAI,
+    ErrorKonfigurasiAI,
+    ErrorRateLimit,
+    KlienAI,
+)
 from backend.config import KonfigurasiApp
 from backend.database import DatabaseNotulen, waktuSekarangIso
+
+logger = logging.getLogger(__name__)
+
+
+def _adalahErrorFatalTanpaUlang(exc: Exception) -> bool:
+    return isinstance(exc, ErrorKonfigurasiAI) or (
+        isinstance(exc, ErrorKoneksiAI) and bool(getattr(exc, "jaringanPutus", False))
+    )
+
+
+def _kirimProgresAman(
+    onProgres: Callable[[dict[str, Any]], None] | None,
+    info: dict[str, Any],
+) -> None:
+    if onProgres is None:
+        return
+    try:
+        onProgres(dict(info))
+    except Exception:
+        pass
 
 
 def formatTimestamp(ms: int) -> str:
@@ -223,6 +249,8 @@ class PerangkumNotulen:
         ambilConfig: Callable[[], KonfigurasiApp],
         folderNotes: Path,
         jedaMapReduceDetik: float = 8.0,
+        jedaRetryFinalDetik: float = 10.0,
+        maksPercobaanFinal: int = 2,
     ) -> None:
         self._db = db
         self._klienAI = klienAI
@@ -230,21 +258,41 @@ class PerangkumNotulen:
         self._folderNotes = Path(folderNotes)
         self._folderNotes.mkdir(parents=True, exist_ok=True)
         self._jedaMapReduceDetik = jedaMapReduceDetik
+        self._jedaRetryFinalDetik = jedaRetryFinalDetik
+        self._maksPercobaanFinal = max(1, int(maksPercobaanFinal))
 
     async def _panggilLiveLlm(self, systemPrompt: str, userPrompt: str) -> str:
         # utamakan Groq LLM untuk live catch-up agar kuota harian Gemini hemat untuk final summary
         try:
             return await self._klienAI.panggilGroqChat(
-                systemPrompt, userPrompt, jsonMode=True, temperature=0.2
+                systemPrompt,
+                userPrompt,
+                jsonMode=True,
+                temperature=0.2,
+                timeoutDetik=30.0,
             )
         except Exception:
             return await self._klienAI.panggilGemini(
-                systemPrompt, userPrompt, jsonMode=True, temperature=0.2
+                systemPrompt,
+                userPrompt,
+                jsonMode=True,
+                temperature=0.2,
+                timeoutDetik=30.0,
             )
 
-    async def _panggilFinalLlm(self, systemPrompt: str, userPrompt: str) -> str:
+    async def _panggilFinalLlm(
+        self,
+        systemPrompt: str,
+        userPrompt: str,
+        onProgres: Callable[[dict[str, Any]], None] | None = None,
+    ) -> str:
         return await self._klienAI.panggilGemini(
-            systemPrompt, userPrompt, jsonMode=True, temperature=0.15
+            systemPrompt,
+            userPrompt,
+            jsonMode=True,
+            temperature=0.15,
+            timeoutDetik=150.0,
+            onProgres=onProgres,
         )
 
     async def buatLiveCatchup(self, sessionId: str) -> dict[str, Any] | None:
@@ -316,29 +364,49 @@ class PerangkumNotulen:
         return {"liveSummary": liveObj, "importantAlerts": alertsBaru}
 
     async def _panggilGroqDenganRetry(
-        self, systemPrompt: str, userPrompt: str, jsonMode: bool = False
+        self,
+        systemPrompt: str,
+        userPrompt: str,
+        jsonMode: bool = False,
+        onProgres: Callable[[dict[str, Any]], None] | None = None,
     ) -> str:
         for percobaan in range(3):
             try:
                 return await self._klienAI.panggilGroqChat(
-                    systemPrompt, userPrompt, jsonMode=jsonMode, temperature=0.15
+                    systemPrompt,
+                    userPrompt,
+                    jsonMode=jsonMode,
+                    temperature=0.15,
+                    timeoutDetik=60.0,
+                    onProgres=onProgres,
                 )
             except ErrorRateLimit as exc:
                 if percobaan == 2:
                     raise
                 jeda = exc.retryAfter or max(15.0, self._jedaMapReduceDetik)
+                _kirimProgresAman(
+                    onProgres,
+                    {
+                        "tahap": "retry_rate_limit",
+                        "provider": "groq",
+                        "pesan": f"Kuota Groq penuh (429), menunggu {int(jeda)} detik sebelum mencoba ulang ({percobaan + 2}/3)...",
+                    },
+                )
                 await asyncio.sleep(jeda)
         raise RuntimeError("Gagal memanggil Groq LLM.")
 
     async def _mapReduceGroqFallback(
-        self, judul: str, barisTranskrip: list[str]
+        self,
+        judul: str,
+        barisTranskrip: list[str],
+        onProgres: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         # fallback darurat jika Gemini tidak tersedia agar transkrip panjang tetap terangkum utuh
         potongan: list[str] = []
         buffer: list[str] = []
         panjangSaatIni = 0
         for baris in barisTranskrip:
-            if panjangSaatIni + len(baris) > 10000 and buffer:
+            if panjangSaatIni + len(baris) > 8000 and buffer:
                 potongan.append("\n".join(buffer))
                 buffer = []
                 panjangSaatIni = 0
@@ -347,28 +415,89 @@ class PerangkumNotulen:
         if buffer:
             potongan.append("\n".join(buffer))
 
+        systemAkhir = self._systemPromptFinal()
+
+        async def _susunJsonAkhir(userAkhir: str) -> dict[str, Any]:
+            mentah = await self._panggilGroqDenganRetry(
+                systemAkhir,
+                userAkhir,
+                jsonMode=True,
+                onProgres=onProgres,
+            )
+            try:
+                return ekstrakJsonDariTeks(mentah)
+            except ValueError:
+                _kirimProgresAman(
+                    onProgres,
+                    {
+                        "tahap": "retry_json",
+                        "provider": "groq",
+                        "pesan": "Format jawaban Groq bukan JSON valid, mencoba ulang 1x dengan penekanan JSON...",
+                    },
+                )
+                systemTegas = (
+                    systemAkhir
+                    + " PENTING: Keluarkan HANYA satu objek JSON valid diawali { dan diakhiri } tanpa teks pengantar atau penutup."
+                )
+                mentahUlang = await self._panggilGroqDenganRetry(
+                    systemTegas,
+                    userAkhir,
+                    jsonMode=False,
+                    onProgres=onProgres,
+                )
+                return ekstrakJsonDariTeks(mentahUlang)
+
+        # gunakan 1-pass langsung bila muat satu potongan agar timestamp dan detail tidak terpangkas
+        if len(potongan) <= 1:
+            _kirimProgresAman(
+                onProgres,
+                {
+                    "tahap": "groq_reduce",
+                    "provider": "groq",
+                    "pesan": "Groq menyusun rangkuman akhir langsung dari transkrip...",
+                },
+            )
+            isiTunggal = potongan[0] if potongan else ""
+            return await _susunJsonAkhir(
+                f"Judul Meeting: {judul}\n\nTranskrip Lengkap Bertimestamp:\n{isiTunggal}"
+            )
+
         ringkasanBagian: list[str] = []
         for idx, isi in enumerate(potongan, start=1):
             if idx > 1 and self._jedaMapReduceDetik > 0:
                 await asyncio.sleep(self._jedaMapReduceDetik)
+            _kirimProgresAman(
+                onProgres,
+                {
+                    "tahap": "groq_map",
+                    "provider": "groq",
+                    "pesan": f"Groq merangkum bagian {idx}/{len(potongan)}...",
+                },
+            )
             teksBagian = await self._panggilGroqDenganRetry(
                 "Rangkum bagian transkrip ini secara lengkap dalam bahasa Indonesia: "
-                "pertahankan semua detail materi, istilah teknis, nama pembicara diskusi, dan tugas/deadline.",
+                "pertahankan timestamp [MM:SS], semua detail materi, istilah teknis, "
+                "nama pembicara diskusi (penanya dan penjawab), serta bedakan pekerjaan yang sudah selesai dengan tugas/deadline baru.",
                 f"Judul: {judul}\nBagian {idx}/{len(potongan)}:\n{isi}",
                 jsonMode=False,
+                onProgres=onProgres,
             )
             ringkasanBagian.append(f"--- Bagian {idx} ---\n{teksBagian}")
 
         if len(potongan) > 0 and self._jedaMapReduceDetik > 0:
             await asyncio.sleep(self._jedaMapReduceDetik)
         gabungan = "\n\n".join(ringkasanBagian)
-        systemAkhir = self._systemPromptFinal()
-        mentah = await self._panggilGroqDenganRetry(
-            systemAkhir,
-            f"Judul Meeting: {judul}\n\nRingkasan Lengkap Semua Bagian:\n{gabungan}",
-            jsonMode=True,
+        _kirimProgresAman(
+            onProgres,
+            {
+                "tahap": "groq_reduce",
+                "provider": "groq",
+                "pesan": "Groq menyusun rangkuman akhir dari semua bagian...",
+            },
         )
-        return ekstrakJsonDariTeks(mentah)
+        return await _susunJsonAkhir(
+            f"Judul Meeting: {judul}\n\nRingkasan Lengkap Semua Bagian:\n{gabungan}"
+        )
 
     def _systemPromptFinal(self) -> str:
         return (
@@ -388,13 +517,32 @@ class PerangkumNotulen:
             "}"
         )
 
-    async def buatRangkumanFinal(self, sessionId: str) -> dict[str, Any]:
+    async def buatRangkumanFinal(
+        self,
+        sessionId: str,
+        onProgres: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         sesi = self._db.ambilSesi(sessionId)
         if not sesi:
             raise ValueError(f"Sesi {sessionId} tidak ditemukan.")
 
         daftarSegmen = self._db.ambilTranskripSesi(sessionId)
         cfg = self._ambilConfig()
+        maksPercobaan = self._maksPercobaanFinal
+
+        def laporkanProgres(percobaan: int, info: dict[str, Any]) -> None:
+            pesanAsli = str(info.get("pesan") or "").strip()
+            if pesanAsli and not pesanAsli.startswith("Percobaan "):
+                pesan = f"Percobaan {percobaan}/{maksPercobaan}: {pesanAsli}"
+            else:
+                pesan = pesanAsli
+            paket = {
+                **info,
+                "percobaan": percobaan,
+                "maksPercobaan": maksPercobaan,
+                "pesan": pesan,
+            }
+            _kirimProgresAman(onProgres, paket)
 
         if not daftarSegmen:
             dataRangkuman: dict[str, Any] = {
@@ -421,14 +569,110 @@ class PerangkumNotulen:
                 f"Sorotan Info Penting Selama Sesi:\n{infoAlerts or '- Belum ada'}\n\n"
                 f"Transkrip Lengkap Bertimestamp:\n{transkripPenuh}"
             )
-            try:
-                mentah = await self._panggilFinalLlm(self._systemPromptFinal(), userPrompt)
-                dataRangkuman = ekstrakJsonDariTeks(mentah)
-            except Exception:
-                dataRangkuman = await self._mapReduceGroqFallback(
-                    str(sesi["judul"]), barisTranskrip
-                )
 
+            dataRangkuman = {}
+            for percobaan in range(1, maksPercobaan + 1):
+                errGemini: Exception | None = None
+                try:
+                    mentah = await self._panggilFinalLlm(
+                        self._systemPromptFinal(),
+                        userPrompt,
+                        onProgres=lambda info, p=percobaan: laporkanProgres(p, info),
+                    )
+                    dataRangkuman = ekstrakJsonDariTeks(mentah)
+                    break
+                except Exception as excGemini:
+                    errGemini = excGemini
+                    logger.warning(
+                        "Percobaan %d/%d Gemini gagal untuk sesi %s: %s",
+                        percobaan,
+                        maksPercobaan,
+                        sessionId,
+                        excGemini,
+                    )
+                    laporkanProgres(
+                        percobaan,
+                        {
+                            "tahap": "fallback_provider",
+                            "provider": "groq",
+                            "pesan": f"Semua model Gemini gagal ({excGemini}). Beralih ke fallback Groq...",
+                        },
+                    )
+
+                try:
+                    dataRangkuman = await self._mapReduceGroqFallback(
+                        str(sesi["judul"]),
+                        barisTranskrip,
+                        onProgres=lambda info, p=percobaan: laporkanProgres(p, info),
+                    )
+                    break
+                except Exception as excGroq:
+                    logger.warning(
+                        "Percobaan %d/%d Groq fallback gagal untuk sesi %s: %s",
+                        percobaan,
+                        maksPercobaan,
+                        sessionId,
+                        excGroq,
+                    )
+                    if (
+                        errGemini is not None
+                        and _adalahErrorFatalTanpaUlang(errGemini)
+                        and _adalahErrorFatalTanpaUlang(excGroq)
+                    ):
+                        laporkanProgres(
+                            percobaan,
+                            {
+                                "tahap": "gagal",
+                                "pesan": f"Rangkuman gagal: {excGroq}",
+                            },
+                        )
+                        raise excGroq
+
+                    if percobaan < maksPercobaan:
+                        jedaDetik = max(0.0, float(self._jedaRetryFinalDetik))
+                        if jedaDetik > 0:
+                            pesanRetry = (
+                                f"Percobaan {percobaan}/{maksPercobaan} gagal. "
+                                f"Menunggu {int(jedaDetik)} detik sebelum mencoba retry ke-{percobaan + 1}..."
+                            )
+                        else:
+                            pesanRetry = (
+                                f"Percobaan {percobaan}/{maksPercobaan} gagal. "
+                                f"Mencoba retry ke-{percobaan + 1}..."
+                            )
+                        laporkanProgres(
+                            percobaan,
+                            {
+                                "tahap": "retry_putaran",
+                                "pesan": pesanRetry,
+                            },
+                        )
+                        if jedaDetik > 0:
+                            await asyncio.sleep(jedaDetik)
+                    else:
+                        logger.error(
+                            "Seluruh %d percobaan rangkuman final gagal untuk sesi %s. Gemini: %s | Groq: %s",
+                            maksPercobaan,
+                            sessionId,
+                            errGemini,
+                            excGroq,
+                        )
+                        laporkanProgres(
+                            percobaan,
+                            {
+                                "tahap": "gagal",
+                                "pesan": f"Semua percobaan rangkuman ({maksPercobaan}/{maksPercobaan}) gagal: {excGroq}",
+                            },
+                        )
+                        raise excGroq
+
+        _kirimProgresAman(
+            onProgres,
+            {
+                "tahap": "simpan",
+                "pesan": "Menyimpan hasil rangkuman...",
+            },
+        )
         markdownText = renderMarkdownNotulen(sesi, dataRangkuman, daftarSegmen)
         tanggalPrefix = str(sesi.get("mulai_pada") or "")[:16].replace(":", "-").replace("T", "_")
         slug = _buatSlugAman(str(sesi.get("judul") or "meeting"))
@@ -502,23 +746,39 @@ class PerangkumNotulen:
         if len(userPromptPenuh) <= batasKarakterGroq:
             try:
                 teks = await self._klienAI.panggilGroqChat(
-                    systemPrompt, userPromptPenuh, jsonMode=True, temperature=0.15
+                    systemPrompt,
+                    userPromptPenuh,
+                    jsonMode=True,
+                    temperature=0.15,
+                    timeoutDetik=30.0,
                 )
                 return teks, "Groq"
             except Exception:
                 teks = await self._klienAI.panggilGemini(
-                    systemPrompt, userPromptPenuh, jsonMode=True, temperature=0.15
+                    systemPrompt,
+                    userPromptPenuh,
+                    jsonMode=True,
+                    temperature=0.15,
+                    timeoutDetik=30.0,
                 )
                 return teks, "Gemini"
 
         try:
             teks = await self._klienAI.panggilGemini(
-                systemPrompt, userPromptPenuh, jsonMode=True, temperature=0.15
+                systemPrompt,
+                userPromptPenuh,
+                jsonMode=True,
+                temperature=0.15,
+                timeoutDetik=30.0,
             )
             return teks, "Gemini"
         except Exception:
             teks = await self._klienAI.panggilGroqChat(
-                systemPrompt, userPromptRingkas, jsonMode=True, temperature=0.15
+                systemPrompt,
+                userPromptRingkas,
+                jsonMode=True,
+                temperature=0.15,
+                timeoutDetik=30.0,
             )
             return teks, "Groq"
 

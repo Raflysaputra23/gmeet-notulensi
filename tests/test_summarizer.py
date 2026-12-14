@@ -3,7 +3,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from backend.ai_clients import KlienAI
+from backend.ai_clients import ErrorKoneksiAI, ErrorKonfigurasiAI, ErrorRateLimit, KlienAI
 from backend.summarizer import PerangkumNotulen, ekstrakJsonDariTeks, formatTimestamp, renderMarkdownNotulen
 
 
@@ -139,6 +139,14 @@ async def test_split_routing_live_groq_dan_final_gemini_diskusi(dbUji, configUji
     folderNotes = tmp_path / "notes"
     async with httpx.AsyncClient(transport=transport) as httpClient:
         klien = KlienAI(lambda: configUji, httpClient=httpClient)
+        timeoutTercatat: list[float] = []
+        panggilGeminiAsli = klien.panggilGemini
+
+        async def spyGemini(*args, **kwargs):
+            timeoutTercatat.append(float(kwargs.get("timeoutDetik", 0.0)))
+            return await panggilGeminiAsli(*args, **kwargs)
+
+        klien.panggilGemini = spyGemini  # type: ignore[method-assign]
         perangkum = PerangkumNotulen(dbUji, klien, lambda: configUji, folderNotes)
 
         live = await perangkum.buatLiveCatchup("sesi-sum")
@@ -148,6 +156,7 @@ async def test_split_routing_live_groq_dan_final_gemini_diskusi(dbUji, configUji
 
         final = await perangkum.buatRangkumanFinal("sesi-sum")
         assert any("generativelanguage.googleapis.com" in u for u in panggilanUrl)
+        assert timeoutTercatat == [150.0]
         assert "Budi" in final["markdown"]
         assert "M. Rafly Saputra (Anda)" in final["markdown"]
         assert "Jumat jam 23.59" in final["markdown"]
@@ -173,8 +182,6 @@ async def test_map_reduce_groq_fallback_retry_429(dbUji, configUji, tmp_path: Pa
         state["groqCalls"] += 1
         if state["groqCalls"] == 1:
             return httpx.Response(429, headers={"Retry-After": "1"}, json={"error": "tpm"})
-        if state["groqCalls"] == 2:
-            return httpx.Response(200, json={"choices": [{"message": {"content": "Ringkasan bagian 1: Raft."}}]})
         return httpx.Response(
             200,
             json={
@@ -202,7 +209,7 @@ async def test_map_reduce_groq_fallback_retry_429(dbUji, configUji, tmp_path: Pa
         perangkum = PerangkumNotulen(dbUji, klien, lambda: configUji, tmp_path / "notes", jedaMapReduceDetik=0.0)
         hasil = await perangkum.buatRangkumanFinal("sesi-mr")
 
-    assert state["groqCalls"] == 3
+    assert state["groqCalls"] == 2
     assert "konsensus Raft" in hasil["markdown"]
 
 
@@ -393,13 +400,368 @@ async def test_buat_catchup_instan_panjang_dan_item_dict(dbUji, configUji, tmp_p
         perangkum = PerangkumNotulen(dbUji, klien, lambda: configUji, tmp_path / "notes")
         res = await perangkum.buatCatchupInstan("sesi-catchup-padat", menit=15)
 
-    assert len(panggilan) == 2
-    assert "generativelanguage.googleapis.com" in panggilan[0]["url"]
-    assert "api.groq.com" in panggilan[1]["url"]
-    assert len(panggilan[1]["body"]["messages"][-1]["content"]) <= 23000
+    assert len(panggilan) == 4
+    assert all("generativelanguage.googleapis.com" in p["url"] for p in panggilan[:3])
+    assert "api.groq.com" in panggilan[3]["url"]
+    assert len(panggilan[3]["body"]["messages"][-1]["content"]) <= 23000
     assert res["ok"] is True
     assert res["poinUtama"] == ["Revisi UI difinalkan sebelum Senin."]
     assert len(res["infoPenting"]) == 1
     assert "{" not in res["infoPenting"][0]
     assert "[DEADLINE]" in res["infoPenting"][0]
     assert "Deadline revisi UI Senin sore" in res["infoPenting"][0]
+
+
+def _payloadGeminiSukses(teks: str) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={"candidates": [{"content": {"parts": [{"text": teks}]}}]},
+    )
+
+
+def _payloadGroqSukses(teks: str) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={"choices": [{"message": {"content": teks}}]},
+    )
+
+
+def _rangkumanJsonContoh(judul: str = "Ringkasan Berhasil") -> str:
+    return json.dumps(
+        {
+            "ringkasanSingkat": judul,
+            "infoPenting": [],
+            "topikMateri": [],
+            "konsepIstilah": [],
+            "diskusiTanyaJawab": [],
+            "tindakLanjut": [],
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_fallback_multimodel_gemini_503_400_dan_timeout(configUji):
+    # skenario 1: model utama 503 -> langsung pindah ke gemini-2.5-flash dan sukses
+    url503: list[str] = []
+    progres503: list[dict] = []
+
+    def handler503(request: httpx.Request) -> httpx.Response:
+        url503.append(str(request.url))
+        if "gemini-3.8-flash" in str(request.url):
+            return httpx.Response(503, json={"error": "overloaded"})
+        return _payloadGeminiSukses("OK dari 2.5 flash")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler503)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        hasil = await klien.panggilGemini(
+            "sys", "usr", jsonMode=True, onProgres=progres503.append
+        )
+    assert hasil == "OK dari 2.5 flash"
+    assert len(url503) == 2
+    assert "gemini-2.5-flash" in url503[1]
+    assert any(p.get("tahap") == "fallback" for p in progres503)
+
+    # skenario 2: 400 di mode JSON -> retry 1x tanpa responseMimeType dan sukses
+    body400: list[dict] = []
+
+    def handler400(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        body400.append(body)
+        if len(body400) == 1:
+            return httpx.Response(400, json={"error": "responseMimeType tidak didukung"})
+        return _payloadGeminiSukses('{"ok": true}')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler400)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        hasil400 = await klien.panggilGemini("sys", "usr", jsonMode=True)
+    assert hasil400 == '{"ok": true}'
+    assert "responseMimeType" in body400[0]["generationConfig"]
+    assert "responseMimeType" not in body400[1]["generationConfig"]
+
+    # skenario 3: ReadTimeout -> pindah ke model Gemini berikutnya dan sukses
+    urlTimeout: list[str] = []
+
+    def handlerTimeout(request: httpx.Request) -> httpx.Response:
+        urlTimeout.append(str(request.url))
+        if "gemini-3.8-flash" in str(request.url):
+            raise httpx.ReadTimeout("timeout simulasi", request=request)
+        return _payloadGeminiSukses("Pulih setelah timeout")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handlerTimeout)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        hasilTimeout = await klien.panggilGemini("sys", "usr")
+    assert hasilTimeout == "Pulih setelah timeout"
+    assert len(urlTimeout) == 2
+
+
+@pytest.mark.asyncio
+async def test_fallback_groq_400_json_validate_failed_dan_rotasi_429(configUji):
+    # skenario 1: 400 json_validate_failed tanpa kata response_format -> lepas response_format dan sukses
+    bodyGroq: list[dict] = []
+
+    def handlerJsonValidate(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        bodyGroq.append(body)
+        if len(bodyGroq) == 1:
+            return httpx.Response(
+                400,
+                json={"error": {"code": "json_validate_failed", "message": "Failed to generate JSON"}},
+            )
+        return _payloadGroqSukses('{"jawaban": "Berhasil"}')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handlerJsonValidate)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        res = await klien.panggilGroqChat("sys", "usr", jsonMode=True)
+    assert "Berhasil" in res
+    assert "response_format" in bodyGroq[0]
+    assert "response_format" not in bodyGroq[1]
+
+    # skenario 2: model 1 -> 404, model 2 -> 429 -> rotasi ke model 3 llama-3.1-8b-instant dan sukses
+    modelDicoba: list[str] = []
+
+    def handlerRotasi429(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content.decode("utf-8"))["model"]
+        modelDicoba.append(model)
+        if model == "llama-3.3-70b-versatile":
+            return httpx.Response(404, json={"error": "not found"})
+        if model == "openai/gpt-oss-20b":
+            return httpx.Response(429, headers={"Retry-After": "3"}, json={"error": "rate limit"})
+        return _payloadGroqSukses("Sukses dari 8b instant")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handlerRotasi429)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        resRotasi = await klien.panggilGroqChat("sys", "usr")
+    assert resRotasi == "Sukses dari 8b instant"
+    assert modelDicoba == [
+        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-20b",
+        "llama-3.1-8b-instant",
+    ]
+
+    # skenario 3: 404 pada model pertama lalu 429 pada model tersisa wajib tetap melempar ErrorRateLimit
+    def handlerSemua429(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content.decode("utf-8"))["model"]
+        if model == "llama-3.3-70b-versatile":
+            return httpx.Response(404, json={"error": "not found"})
+        return httpx.Response(429, headers={"Retry-After": "2"}, json={"error": "rate limit"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handlerSemua429)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        with pytest.raises(ErrorRateLimit) as errInfo:
+            await klien.panggilGroqChat("sys", "usr")
+    assert errInfo.value.retryAfter == 2.0
+
+
+@pytest.mark.asyncio
+async def test_retry_final_dua_putaran_dan_progres_realtime(dbUji, configUji, tmp_path: Path):
+    dbUji.buatSesi("sesi-retry2", "Kuliah Arsitektur", "gmeet")
+    c1 = dbUji.tambahChunk("sesi-retry2", 1, "loopback", "a.mp3", 0, 15000, status="done")
+    dbUji.tambahSegmenTranskrip(
+        "sesi-retry2",
+        c1,
+        [{"mulai_ms": 1000, "selesai_ms": 5000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Membahas circuit breaker."}],
+    )
+
+    state = {"gemini": 0}
+    progresList: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "generativelanguage.googleapis.com" in url:
+            state["gemini"] += 1
+            # putaran 1 (3 kandidat Gemini) seluruhnya 503; putaran 2 kandidat pertama langsung 200
+            if state["gemini"] <= 3:
+                return httpx.Response(503, json={"error": "overload"})
+            return _payloadGeminiSukses(_rangkumanJsonContoh("Sukses di percobaan kedua"))
+        # putaran 1 Groq map-reduce seluruh model mengembalikan 500
+        return httpx.Response(500, json={"error": "groq sementara gangguan"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        perangkum = PerangkumNotulen(
+            dbUji,
+            klien,
+            lambda: configUji,
+            tmp_path / "notes",
+            jedaMapReduceDetik=0.0,
+            jedaRetryFinalDetik=0.0,
+            maksPercobaanFinal=2,
+        )
+        hasil = await perangkum.buatRangkumanFinal("sesi-retry2", onProgres=progresList.append)
+
+    assert "Sukses di percobaan kedua" in hasil["markdown"]
+    pesanGabung = [p["pesan"] for p in progresList]
+    assert any("Percobaan 1/2" in m for m in pesanGabung)
+    assert any("fallback Groq" in m for m in pesanGabung)
+    assert any("retry ke-2" in m for m in pesanGabung)
+    assert any("Percobaan 2/2" in m for m in pesanGabung)
+
+
+@pytest.mark.asyncio
+async def test_fail_fast_connect_error_dan_401(dbUji, configUji, tmp_path: Path):
+    # uji ConnectError langsung berhenti di host tanpa coba model ke-2/3 atau putaran ke-2
+    hitungan = {"gemini": 0, "groq": 0}
+
+    def handlerPutus(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "generativelanguage.googleapis.com" in url:
+            hitungan["gemini"] += 1
+            raise httpx.ConnectError("internet putus", request=request)
+        hitungan["groq"] += 1
+        raise httpx.ConnectError("internet putus", request=request)
+
+    dbUji.buatSesi("sesi-putus", "Sesi Offline", "manual")
+    c1 = dbUji.tambahChunk("sesi-putus", 1, "loopback", "a.mp3", 0, 5000, status="done")
+    dbUji.tambahSegmenTranskrip(
+        "sesi-putus",
+        c1,
+        [{"mulai_ms": 0, "selesai_ms": 3000, "nama_pembicara": "Pembicara", "sumber_audio": "loopback", "teks": "Tes offline fail-fast."}],
+    )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handlerPutus)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        perangkum = PerangkumNotulen(
+            dbUji,
+            klien,
+            lambda: configUji,
+            tmp_path / "notes_offline",
+            jedaMapReduceDetik=0.0,
+            jedaRetryFinalDetik=0.0,
+            maksPercobaanFinal=2,
+        )
+        with pytest.raises(ErrorKoneksiAI):
+            await perangkum.buatRangkumanFinal("sesi-putus")
+    assert hitungan["gemini"] == 1
+    assert hitungan["groq"] == 1
+
+    # uji 401 langsung fail-fast tanpa pindah model
+    panggilan401 = {"count": 0}
+
+    def handler401(request: httpx.Request) -> httpx.Response:
+        panggilan401["count"] += 1
+        return httpx.Response(401, json={"error": "invalid api key"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler401)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        with pytest.raises(ErrorKonfigurasiAI):
+            await klien.panggilGemini("sys", "usr")
+    assert panggilan401["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_map_reduce_retry_non_json_reduce(dbUji, configUji, tmp_path: Path):
+    dbUji.buatSesi("sesi-nonjson", "Kuliah Parser", "gmeet")
+    c1 = dbUji.tambahChunk("sesi-nonjson", 1, "loopback", "a.mp3", 0, 10000, status="done")
+    dbUji.tambahSegmenTranskrip(
+        "sesi-nonjson",
+        c1,
+        [{"mulai_ms": 0, "selesai_ms": 5000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Materi JSON recovery."}],
+    )
+
+    state = {"groqCalls": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "generativelanguage.googleapis.com" in str(request.url):
+            return httpx.Response(503, json={"error": "unavailable"})
+        state["groqCalls"] += 1
+        if state["groqCalls"] == 1:
+            # 1-pass reduce membalas teks polos bukan JSON -> retry 1x penekanan JSON
+            return _payloadGroqSukses("Berikut adalah rangkuman tanpa format JSON.")
+        return _payloadGroqSukses(_rangkumanJsonContoh("Berhasil setelah retry penekanan JSON"))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        perangkum = PerangkumNotulen(
+            dbUji,
+            klien,
+            lambda: configUji,
+            tmp_path / "notes_nj",
+            jedaMapReduceDetik=0.0,
+            jedaRetryFinalDetik=0.0,
+            maksPercobaanFinal=2,
+        )
+        hasil = await perangkum.buatRangkumanFinal("sesi-nonjson")
+
+    assert state["groqCalls"] == 2
+    assert "Berhasil setelah retry penekanan JSON" in hasil["markdown"]
+
+    # skenario 2: jika tetap non-JSON di seluruh percobaan -> gagal bersih tanpa merusak data rangkuman
+    dbUji.buatSesi("sesi-nonjson-fail", "Kuliah Rusak", "gmeet")
+    c2 = dbUji.tambahChunk("sesi-nonjson-fail", 1, "loopback", "b.mp3", 0, 10000, status="done")
+    dbUji.tambahSegmenTranskrip(
+        "sesi-nonjson-fail",
+        c2,
+        [{"mulai_ms": 0, "selesai_ms": 5000, "nama_pembicara": "Dosen", "sumber_audio": "loopback", "teks": "Tes selalu non-JSON."}],
+    )
+
+    def handlerSelaluPolos(request: httpx.Request) -> httpx.Response:
+        if "generativelanguage.googleapis.com" in str(request.url):
+            return httpx.Response(503, json={"error": "unavailable"})
+        return _payloadGroqSukses("Balasan teks polos tanpa kurung kurawal sama sekali.")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handlerSelaluPolos)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        perangkum = PerangkumNotulen(
+            dbUji,
+            klien,
+            lambda: configUji,
+            tmp_path / "notes_nj_fail",
+            jedaMapReduceDetik=0.0,
+            jedaRetryFinalDetik=0.0,
+            maksPercobaanFinal=2,
+        )
+        with pytest.raises(ValueError, match="JSON"):
+            await perangkum.buatRangkumanFinal("sesi-nonjson-fail")
+    sesiGagal = dbUji.ambilSesi("sesi-nonjson-fail")
+    assert sesiGagal is not None
+    assert not sesiGagal.get("rangkuman_final_json")
+
+
+@pytest.mark.asyncio
+async def test_groq_fallback_map_reduce_multi_bagian_untuk_transkrip_panjang(
+    dbUji, configUji, tmp_path: Path
+):
+    dbUji.buatSesi("sesi-panjang-mr", "Kuliah Sistem Pakar Panjang", "gmeet")
+    c1 = dbUji.tambahChunk("sesi-panjang-mr", 1, "loopback", "a.mp3", 0, 120000, status="done")
+    segmenBanyak = [
+        {
+            "mulai_ms": i * 10000,
+            "selesai_ms": (i + 1) * 10000,
+            "nama_pembicara": "Dosen" if i % 2 == 0 else "M. Rafly Saputra",
+            "sumber_audio": "loopback",
+            "teks": f"Penjelasan detail metode fuzzy Mamdani langkah ke-{i} dengan aturan dan defuzifikasi " + ("data panjang " * 15),
+        }
+        for i in range(40)
+    ]
+    dbUji.tambahSegmenTranskrip("sesi-panjang-mr", c1, segmenBanyak)
+
+    groqRequests: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "generativelanguage.googleapis.com" in str(request.url):
+            return httpx.Response(503, json={"error": "unavailable"})
+        body = json.loads(request.content.decode("utf-8"))
+        groqRequests.append(body)
+        pesanUser = body["messages"][-1]["content"]
+        if "Bagian 1/" in pesanUser:
+            return _payloadGroqSukses("Ringkasan Bagian 1: [00:00] Fuzzy Mamdani awal.")
+        if "Bagian 2/" in pesanUser:
+            return _payloadGroqSukses("Ringkasan Bagian 2: [04:00] Pengujian defuzifikasi.")
+        return _payloadGroqSukses(_rangkumanJsonContoh("Rangkuman multi bagian utuh"))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as hc:
+        klien = KlienAI(lambda: configUji, httpClient=hc)
+        perangkum = PerangkumNotulen(
+            dbUji,
+            klien,
+            lambda: configUji,
+            tmp_path / "notes_mr_multi",
+            jedaMapReduceDetik=0.0,
+            jedaRetryFinalDetik=0.0,
+            maksPercobaanFinal=2,
+        )
+        hasil = await perangkum.buatRangkumanFinal("sesi-panjang-mr")
+
+    assert len(groqRequests) == 3
+    assert "[MM:SS]" in groqRequests[0]["messages"][0]["content"]
+    assert "Rangkuman multi bagian utuh" in hasil["markdown"]
