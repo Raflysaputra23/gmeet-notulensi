@@ -59,6 +59,7 @@ class ManajerSesi:
         self._terakhirLiveCatchup: float = 0.0
         self._kodeDihentikanManual: set[str] = set()
         self._terakhirSesiBerakhir: tuple[str, float] = ("", 0.0)
+        self._sudahLogMicTidakTerdeteksi = False
         self._audioStatusTerakhir: dict[str, Any] = {
             "levelLoopback": 0.0,
             "levelMic": 0.0,
@@ -128,6 +129,9 @@ class ManajerSesi:
         if self._loop is not None and self._loop.is_running():
             def _taruh():
                 for q in list(self._pelangganSse):
+                    # sisakan ruang antrean agar event penting tidak terbuang oleh meter audio cepat
+                    if tipe == "audio_level" and q.qsize() >= 20:
+                        continue
                     try:
                         q.put_nowait(paket)
                     except asyncio.QueueFull:
@@ -201,6 +205,14 @@ class ManajerSesi:
             {"sessionId": sessionId, "segmen": segmenBaru},
         )
 
+    async def prosesTranskripDihapus(self, sessionId: str, segmenIds: list[int]) -> None:
+        if not segmenIds:
+            return
+        self._kirimEvent(
+            "transkrip_dihapus",
+            {"sessionId": sessionId, "segmenIds": segmenIds},
+        )
+
     def _buatSessionId(self) -> str:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         return f"sesi_{stamp}_{secrets.token_hex(3)}"
@@ -227,6 +239,8 @@ class ManajerSesi:
         judul: str,
         meetUrl: str = "",
         peserta: list[str] | None = None,
+        micMuted: bool | None = None,
+        micTerdeteksi: bool | None = None,
     ) -> dict[str, Any]:
         async with self._lockTransisi:
             self._kodeDihentikanManual.discard(meetingCode)
@@ -249,6 +263,15 @@ class ManajerSesi:
                     }
                 if self._meetingCodeAktif == meetingCode:
                     self._terakhirHeartbeat = time.monotonic()
+                    if micMuted is not None:
+                        self._perekam.aturStatusMicGmeet(micMuted)
+                    if micTerdeteksi is False and not self._sudahLogMicTidakTerdeteksi:
+                        logger.warning(
+                            "Tombol mikrofon Google Meet tidak terdeteksi oleh extension; mic ditahan muted pada mode auto_gmeet."
+                        )
+                        self._sudahLogMicTidakTerdeteksi = True
+                    elif micTerdeteksi is True:
+                        self._sudahLogMicTidakTerdeteksi = False
                     if judul and judul != self._judulAktif:
                         self._judulAktif = judul
                         self._db.perbaruiSesi(self._sesiAktifId, judul=judul)  # type: ignore[arg-type]
@@ -274,6 +297,14 @@ class ManajerSesi:
                 self._db.gabungDaftarPeserta(sessionId, peserta)
 
             self._aktifkanRekaman(sessionId, judulBersih, "gmeet", meetingCode)
+            # atur status mic setelah _aktifkanRekaman karena _perekam.mulai() mereset muted ke True
+            if micMuted is not None:
+                self._perekam.aturStatusMicGmeet(micMuted)
+            if micTerdeteksi is False and not self._sudahLogMicTidakTerdeteksi:
+                logger.warning(
+                    "Tombol mikrofon Google Meet tidak terdeteksi oleh extension; mic ditahan muted pada mode auto_gmeet."
+                )
+                self._sudahLogMicTidakTerdeteksi = True
             return {"ok": True, "sesiId": sessionId, "status": self.ambilStatusSnapshot()}
 
     async def mulaiManual(self, judul: str = "") -> dict[str, Any]:
@@ -314,6 +345,7 @@ class ManajerSesi:
         self._mulaiEpochMs = int(time.time() * 1000)
         self._terakhirHeartbeat = time.monotonic()
         self._terakhirLiveCatchup = time.monotonic()
+        self._sudahLogMicTidakTerdeteksi = False
 
         self._perekam.mulai(
             sessionId=sessionId,
@@ -331,6 +363,7 @@ class ManajerSesi:
         meetingCode: str,
         judul: str = "",
         micMuted: bool = True,
+        micTerdeteksi: bool | None = None,
         peserta: list[str] | None = None,
         speakerEvents: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
@@ -346,7 +379,13 @@ class ManajerSesi:
                 and time.monotonic() - waktuAkhir < COOLDOWN_REJOIN_DETIK
             ):
                 return {"ok": True, "diabaikan": True, "status": self.ambilStatusSnapshot()}
-            await self.mulaiDariGmeet(meetingCode, judul, peserta=peserta)
+            await self.mulaiDariGmeet(
+                meetingCode,
+                judul,
+                peserta=peserta,
+                micMuted=micMuted,
+                micTerdeteksi=micTerdeteksi,
+            )
 
         if self._status != "RECORDING" or not self._sesiAktifId:
             return {"ok": True, "status": self.ambilStatusSnapshot()}
@@ -359,6 +398,13 @@ class ManajerSesi:
 
         self._terakhirHeartbeat = time.monotonic()
         self._perekam.aturStatusMicGmeet(micMuted)
+        if micTerdeteksi is False and not self._sudahLogMicTidakTerdeteksi:
+            logger.warning(
+                "Tombol mikrofon Google Meet tidak terdeteksi oleh extension; mic ditahan muted pada mode auto_gmeet."
+            )
+            self._sudahLogMicTidakTerdeteksi = True
+        elif micTerdeteksi is True:
+            self._sudahLogMicTidakTerdeteksi = False
 
         if judul and self._sumberAktif == "gmeet" and judul != self._judulAktif and "meet.google.com" not in judul.lower():
             self._judulAktif = judul

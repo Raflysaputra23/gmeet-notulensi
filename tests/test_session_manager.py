@@ -615,3 +615,33 @@ async def test_regenerate_background_idempoten_proteksi_status_dan_tahan_gagal(
         except asyncio.CancelledError:
             pass
         await manajer.hentikanBackgroundTasks()
+
+
+@pytest.mark.asyncio
+async def test_guard_antrean_sse_lindung_event_penting_dari_meter_audio(dbUji, configUji, tmp_path: Path):
+    manajer = ManajerSesi(
+        db=dbUji,
+        perekam=_MockPerekam(),  # type: ignore[arg-type]
+        perangkum=_MockPerangkum(),  # type: ignore[arg-type]
+        pengirimGdocs=_MockGdocs(),  # type: ignore[arg-type]
+        ambilConfig=lambda: configUji,
+        folderAudio=tmp_path / "audio",
+    )
+    manajer.pasangLoop(asyncio.get_running_loop())
+
+    q: asyncio.Queue[dict] = asyncio.Queue(maxsize=100)
+    manajer._pelangganSse.add(q)
+    try:
+        # isi 20 event terlebih dulu agar batas audio_level tercapai
+        for i in range(20):
+            q.put_nowait({"tipe": "dummy", "data": {"i": i}})
+        manajer._kirimEvent("audio_level", {"levelLoopback": 0.5, "levelMic": 0.0})
+        await asyncio.sleep(0.02)
+        assert q.qsize() == 20
+
+        # event penting seperti transkrip_baru wajib tetap lolos
+        manajer._kirimEvent("transkrip_baru", {"sessionId": "s1", "segmen": []})
+        await asyncio.sleep(0.02)
+        assert q.qsize() == 21
+    finally:
+        manajer._pelangganSse.discard(q)

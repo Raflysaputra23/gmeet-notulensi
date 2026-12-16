@@ -10,11 +10,34 @@ from typing import Any, Awaitable, Callable
 from backend.ai_clients import ErrorKoneksiAI, ErrorKonfigurasiAI, ErrorRateLimit, KlienAI
 from backend.config import KonfigurasiApp
 from backend.database import DatabaseNotulen
-from backend.speaker_aligner import bersihkanNamaPembicara, prosesSegmenWhisper
+from backend.speaker_aligner import (
+    adalahEchoSpeakerKeMic,
+    bersihkanNamaPembicara,
+    normalisasiTeks,
+    prosesSegmenWhisper,
+)
 
 JEDA_RETRY_DETIK = [5, 15, 30, 60]
 MAKS_PERCOBAAN = 12
 POLA_KODE_MEET = re.compile(r"^[a-z]{3}-[a-z]{4}-[a-z]{3}$", re.IGNORECASE)
+POLA_HAPUS_HALUSINASI_PROMPT = re.compile(
+    r"\b(?:terima kasih(?:\s+(?:banyak|semuanya))?|tertima kasih|terserah|sampai jumpa)\b",
+    re.IGNORECASE,
+)
+
+
+def _layakUntukPromptWhisper(teks: str) -> bool:
+    norm = normalisasiTeks(teks)
+    if not norm:
+        return False
+    kata = norm.split()
+    if len(kata) < 6:
+        return False
+    kataUnik = set(kata)
+    if len(kataUnik) < 4 or (len(kataUnik) / len(kata)) < 0.45:
+        return False
+    tanpaRawan = normalisasiTeks(POLA_HAPUS_HALUSINASI_PROMPT.sub(" ", norm))
+    return len(tanpaRawan.split()) >= 5
 
 
 def _potongAkhirBatasKata(teks: str, maksKarakter: int = 180) -> str:
@@ -47,18 +70,27 @@ class WorkerTranskrip:
         klienAI: KlienAI,
         ambilConfig: Callable[[], KonfigurasiApp],
         onTranskripBaru: Callable[[str, list[dict[str, Any]]], Awaitable[None] | None] | None = None,
+        onTranskripDihapus: Callable[[str, list[int]], Awaitable[None] | None] | None = None,
     ) -> None:
         self._db = db
         self._klienAI = klienAI
         self._ambilConfig = ambilConfig
         self._onTranskripBaru = onTranskripBaru
+        self._onTranskripDihapus = onTranskripDihapus
         self._berjalan = False
         self._task: asyncio.Task | None = None
 
-    def _buatPromptKonteks(self, sesi: dict[str, Any], teksSebelum: str) -> str:
-        # pada chunk lanjutan kirim ucapan alami sebelumnya tanpa label buatan
+    def _buatPromptKonteks(
+        self, sesi: dict[str, Any], teksSebelum: str, chunkPertama: bool = True
+    ) -> str:
         if teksSebelum and teksSebelum.strip():
+            # tolak potongan pendek atau repetitif agar tidak memicu bola salju halusinasi
+            if not _layakUntukPromptWhisper(teksSebelum):
+                return ""
             return _potongAkhirBatasKata(teksSebelum, 180)
+
+        if not chunkPertama:
+            return ""
 
         bagian: list[str] = []
         judul = str(sesi.get("judul") or "").strip()
@@ -104,10 +136,18 @@ class WorkerTranskrip:
 
         self._db.perbaruiChunk(chunkId, status="transcribing")
         sesi = self._db.ambilSesi(sessionId) or {"judul": "Meeting", "daftar_peserta_json": "[]"}
-        teksSebelum = self._db.ambilTeksTerakhirChunkSebelum(
-            sessionId, str(chunk["sumber_audio"]), int(chunk["mulai_ms"])
+        sumberAudio = str(chunk["sumber_audio"])
+        mulaiMsChunk = int(chunk["mulai_ms"])
+        teksPrompt = self._db.ambilTeksTerakhirChunkSebelum(
+            sessionId, sumberAudio, mulaiMsChunk, maksJarakMs=90_000
         )
-        promptKonteks = self._buatPromptKonteks(sesi, teksSebelum)
+        teksOverlap = self._db.ambilTeksTerakhirChunkSebelum(
+            sessionId, sumberAudio, mulaiMsChunk, maksJarakMs=15_000
+        )
+        chunkPertama = int(chunk.get("nomor_urut", 1)) <= 1
+        promptKonteks = self._buatPromptKonteks(
+            sesi, teksPrompt, chunkPertama=chunkPertama
+        )
         cfg = self._ambilConfig()
 
         try:
@@ -175,12 +215,26 @@ class WorkerTranskrip:
 
         segmenBersih = prosesSegmenWhisper(
             segmenMentah,
-            chunkMulaiMs=int(chunk["mulai_ms"]),
+            chunkMulaiMs=mulaiMsChunk,
             speakerEvents=speakerEvents,
-            sumberAudio=str(chunk["sumber_audio"]),
+            sumberAudio=sumberAudio,
             namaPengguna=cfg.namaPengguna,
-            teksSebelumnya=teksSebelum,
+            teksSebelumnya=teksOverlap,
         )
+
+        # arah 1: saring segmen mic yang merupakan pantulan suara speaker (loopback) di jendela +-10 detik
+        if sumberAudio == "mic" and segmenBersih:
+            minMulai = min(int(s["mulai_ms"]) for s in segmenBersih)
+            maxSelesai = max(int(s["selesai_ms"]) for s in segmenBersih)
+            segLoopback = self._db.ambilSegmenSumberRentang(
+                sessionId, "loopback", minMulai - 10_000, maxSelesai + 10_000
+            )
+            if segLoopback:
+                segmenBersih = [
+                    seg
+                    for seg in segmenBersih
+                    if not self._cocokDenganLoopback(seg, segLoopback)
+                ]
 
         segmenTersimpan = self._db.tambahSegmenTranskrip(sessionId, chunkId, segmenBersih)
         self._db.perbaruiChunk(chunkId, status="done", error_terakhir=None)
@@ -190,7 +244,50 @@ class WorkerTranskrip:
             if asyncio.iscoroutine(res):
                 await res
 
+        # arah 2: bila loopback datang lebih belakangan, bersihkan echo mic yang sempat tersimpan
+        if sumberAudio == "loopback" and segmenTersimpan:
+            minMulai = min(int(s["mulai_ms"]) for s in segmenTersimpan)
+            maxSelesai = max(int(s["selesai_ms"]) for s in segmenTersimpan)
+            segMicLama = self._db.ambilSegmenSumberRentang(
+                sessionId, "mic", minMulai - 10_000, maxSelesai + 10_000
+            )
+            if segMicLama:
+                minMic = min(int(s["mulai_ms"]) for s in segMicLama)
+                maxMic = max(int(s["selesai_ms"]) for s in segMicLama)
+                segLoopLuas = self._db.ambilSegmenSumberRentang(
+                    sessionId, "loopback", minMic - 10_000, maxMic + 10_000
+                )
+                idsEcho = [
+                    int(micSeg["id"])
+                    for micSeg in segMicLama
+                    if self._cocokDenganLoopback(micSeg, segLoopLuas)
+                ]
+                if idsEcho:
+                    terhapus = self._db.hapusSegmenTranskripByIds(sessionId, idsEcho)
+                    if terhapus and self._onTranskripDihapus is not None:
+                        resHapus = self._onTranskripDihapus(sessionId, terhapus)
+                        if asyncio.iscoroutine(resHapus):
+                            await resHapus
+
         return True
+
+    @staticmethod
+    def _cocokDenganLoopback(
+        segMic: dict[str, Any], daftarLoopback: list[dict[str, Any]]
+    ) -> bool:
+        mulaiMic = int(segMic["mulai_ms"])
+        selesaiMic = int(segMic["selesai_ms"])
+        teksMic = str(segMic.get("teks", ""))
+        teksDekat: list[str] = []
+        for loopSeg in daftarLoopback:
+            if int(loopSeg["mulai_ms"]) <= selesaiMic + 10_000 and int(loopSeg["selesai_ms"]) >= mulaiMic - 10_000:
+                teksLoop = str(loopSeg.get("teks", ""))
+                if adalahEchoSpeakerKeMic(teksMic, teksLoop):
+                    return True
+                teksDekat.append(teksLoop)
+        if len(teksDekat) > 1 and adalahEchoSpeakerKeMic(teksMic, " ".join(teksDekat)):
+            return True
+        return False
 
     async def _loopWorker(self) -> None:
         while self._berjalan:

@@ -17,6 +17,15 @@ const stateApp = {
   timerInterval: null,
 };
 
+const meterAudioAnim = {
+  targetLoop: 0,
+  targetMic: 0,
+  tampilLoop: 0,
+  tampilMic: 0,
+  rafId: null,
+  terakhirMs: 0,
+};
+
 // path svg resmi dari paket phosphor-icons untuk UI bebas emote dan simbol ascii
 const IKON_PHOSPHOR = {
   moon: "M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z",
@@ -263,11 +272,74 @@ function renderStatusLive() {
   renderAudioStatus(st.audio || {});
 }
 
+function clampMeter01(nilai) {
+  const angka = Number(nilai);
+  if (!Number.isFinite(angka) || angka <= 0) return 0;
+  if (angka >= 1) return 1;
+  return angka;
+}
+
+function terapkanClipMeter(idEl, nilai) {
+  const targetEl = el(idEl);
+  if (!targetEl) return;
+  const v = clampMeter01(nilai);
+  const kananPct = ((1 - v) * 100).toFixed(2);
+  targetEl.style.clipPath = `inset(0 ${kananPct}% 0 0)`;
+}
+
+function hitungLangkahMeter(saatIni, target, dt) {
+  const tau = target > saatIni ? 0.035 : 0.18;
+  const alpha = 1 - Math.exp(-dt / tau);
+  const baru = saatIni + (target - saatIni) * alpha;
+  return Math.abs(target - baru) < 0.002 ? target : baru;
+}
+
+function langkahAnimasiMeter(waktuMs) {
+  const dtRaw = meterAudioAnim.terakhirMs ? (waktuMs - meterAudioAnim.terakhirMs) / 1000 : 0.016;
+  const dt = Math.min(0.05, Math.max(0.001, dtRaw));
+  meterAudioAnim.terakhirMs = waktuMs;
+
+  meterAudioAnim.tampilLoop = hitungLangkahMeter(meterAudioAnim.tampilLoop, meterAudioAnim.targetLoop, dt);
+  meterAudioAnim.tampilMic = hitungLangkahMeter(meterAudioAnim.tampilMic, meterAudioAnim.targetMic, dt);
+
+  terapkanClipMeter("barLoopback", meterAudioAnim.tampilLoop);
+  terapkanClipMeter("barMic", meterAudioAnim.tampilMic);
+
+  const masihBergerak =
+    Math.abs(meterAudioAnim.targetLoop - meterAudioAnim.tampilLoop) >= 0.002 ||
+    Math.abs(meterAudioAnim.targetMic - meterAudioAnim.tampilMic) >= 0.002;
+  if (masihBergerak && !document.hidden) {
+    meterAudioAnim.rafId = window.requestAnimationFrame(langkahAnimasiMeter);
+  } else {
+    meterAudioAnim.rafId = null;
+    meterAudioAnim.terakhirMs = 0;
+  }
+}
+
 function renderAudioStatus(audio) {
-  const levelLoop = Math.min(100, Math.round((audio.levelLoopback || 0) * 100));
-  const levelMic = Math.min(100, Math.round((audio.levelMic || 0) * 100));
-  el("barLoopback").style.width = `${levelLoop}%`;
-  el("barMic").style.width = `${levelMic}%`;
+  const sedangRekam = Boolean(stateApp.status && stateApp.status.status === "RECORDING");
+  const targetLoop = sedangRekam ? clampMeter01(audio.levelLoopback) : 0;
+  const targetMic = sedangRekam && audio.micAktif ? clampMeter01(audio.levelMic) : 0;
+  meterAudioAnim.targetLoop = targetLoop;
+  meterAudioAnim.targetMic = targetMic;
+
+  const hematGerak =
+    Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) ||
+    document.hidden;
+  if (hematGerak) {
+    if (meterAudioAnim.rafId) {
+      window.cancelAnimationFrame(meterAudioAnim.rafId);
+      meterAudioAnim.rafId = null;
+    }
+    meterAudioAnim.terakhirMs = 0;
+    meterAudioAnim.tampilLoop = targetLoop;
+    meterAudioAnim.tampilMic = targetMic;
+    terapkanClipMeter("barLoopback", targetLoop);
+    terapkanClipMeter("barMic", targetMic);
+  } else if (!meterAudioAnim.rafId) {
+    meterAudioAnim.terakhirMs = 0;
+    meterAudioAnim.rafId = window.requestAnimationFrame(langkahAnimasiMeter);
+  }
 
   const perangkat = audio.perangkatAktif && audio.perangkatAktif.length
     ? audio.perangkatAktif.join(" + ")
@@ -593,6 +665,19 @@ function sambungkanSse() {
       return;
     }
     stateApp.transkrip.push(...(payload.segmen || []));
+    stateApp.transkrip.sort(
+      (a, b) => (a.mulai_ms || 0) - (b.mulai_ms || 0) || (a.id || 0) - (b.id || 0)
+    );
+    renderTranskripLive();
+  });
+  sumber.addEventListener("transkrip_dihapus", (ev) => {
+    const payload = JSON.parse(ev.data);
+    if (payload.sessionId && stateApp.status && payload.sessionId !== stateApp.status.sesiId) {
+      return;
+    }
+    const hapusSet = new Set((payload.segmenIds || []).map((id) => Number(id)));
+    if (hapusSet.size === 0) return;
+    stateApp.transkrip = stateApp.transkrip.filter((s) => !hapusSet.has(Number(s.id)));
     renderTranskripLive();
   });
   sumber.addEventListener("live_summary", (ev) => {

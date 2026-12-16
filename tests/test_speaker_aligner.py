@@ -1,4 +1,5 @@
 from backend.speaker_aligner import (
+    adalahEchoSpeakerKeMic,
     adalahHalusinasiWhisper,
     bersihkanNamaPembicara,
     dedupOverlapTeks,
@@ -142,3 +143,127 @@ def test_filter_halusinasi_whisper_konservatif_dan_urutan_dedup():
         "untuk menentukan desil",
         "Terima kasih, Kak.",
     ]
+
+
+def test_filter_halusinasi_terima_kasih_dan_pengulangan_kata_serta_window_ketat():
+    assert adalahHalusinasiWhisper({"text": "Tertima kasih."}) is True
+    assert adalahHalusinasiWhisper({"text": "Terlihat terlihat."}) is True
+    assert adalahHalusinasiWhisper({"text": "Oke oke oke."}) is True
+    assert (
+        adalahHalusinasiWhisper(
+            {"text": "Terima kasih.", "no_speech_prob": 0.65, "avg_logprob": -0.35}
+        )
+        is True
+    )
+    assert (
+        adalahHalusinasiWhisper(
+            {"text": "Teks acak hening.", "no_speech_prob": 0.91, "avg_logprob": -0.3}
+        )
+        is True
+    )
+    assert (
+        adalahHalusinasiWhisper(
+            {"text": "Halo semua.", "no_speech_prob": 0.72, "avg_logprob": -0.65}
+        )
+        is True
+    )
+
+    # kata ulang wajar Bahasa Indonesia dan ucapan terima kasih nyata wajib tetap lolos
+    assert adalahHalusinasiWhisper({"text": "Sama-sama."}) is False
+    assert adalahHalusinasiWhisper({"text": "Kadang-kadang."}) is False
+    assert adalahHalusinasiWhisper({"text": "Terima kasih, Kak."}) is False
+
+    # chunk yang isinya hanya frasa rawan halusinasi tanpa konteks lain wajib dibuang
+    hasilHeningTerimaKasih = prosesSegmenWhisper(
+        [
+            {"start": 0.0, "end": 1.2, "text": "Terima kasih."},
+            {"start": 1.5, "end": 2.4, "text": "Terima kasih."},
+        ],
+        chunkMulaiMs=20000,
+        speakerEvents=[],
+        sumberAudio="loopback",
+        namaPengguna="M. Rafly Saputra",
+    )
+    assert hasilHeningTerimaKasih == []
+
+    hasilHeningTerserah = prosesSegmenWhisper(
+        [{"start": 0.0, "end": 1.2, "text": "Terserah."}],
+        chunkMulaiMs=30000,
+        speakerEvents=[],
+        sumberAudio="loopback",
+        namaPengguna="M. Rafly Saputra",
+    )
+    assert hasilHeningTerserah == []
+
+    # chunk dengan konteks kalimat asli tetap menyimpan ucapan terima kasihnya
+    hasilPenutupAsli = prosesSegmenWhisper(
+        [
+            {"start": 0.0, "end": 3.0, "text": "Presentasi dari kelompok kami sudah selesai."},
+            {"start": 3.2, "end": 4.2, "text": "Terima kasih."},
+        ],
+        chunkMulaiMs=40000,
+        speakerEvents=[],
+        sumberAudio="loopback",
+        namaPengguna="M. Rafly Saputra",
+    )
+    assert [h["teks"] for h in hasilPenutupAsli] == [
+        "Presentasi dari kelompok kami sudah selesai.",
+        "Terima kasih.",
+    ]
+
+    # jendela pembicara ketat mengutamakan irisan langsung sebelum toleransi +-1 detik
+    eventsKetat = [
+        {"mulai_ms": 0, "selesai_ms": 3800, "nama_pembicara": "Pembicara A", "sumber_sinyal": "caption", "confidence": 2.0},
+        {"mulai_ms": 4000, "selesai_ms": 8000, "nama_pembicara": "Pembicara B", "sumber_sinyal": "caption", "confidence": 2.0},
+    ]
+    assert (
+        tentukanPembicaraSegmen(4100, 7500, eventsKetat, "loopback", "M. Rafly Saputra")
+        == "Pembicara B"
+    )
+    assert (
+        tentukanPembicaraSegmen(8500, 9500, eventsKetat, "loopback", "M. Rafly Saputra")
+        == "Pembicara B"
+    )
+
+
+def test_deteksi_echo_speaker_ke_mic_dan_ucapan_asli_aman():
+    # contoh nyata kebocoran speaker laptop ke mic saat memutar video YouTube
+    teksLoopbackNyata = (
+        "God. Hmm, ada AI lagi yang kalian pakai baru-baru ini yang lagi rame "
+        "dibikinin tutorialnya oleh siapapun di luar sana bagaimana cara membuat "
+        "sebuah produk dengan full AI anti-gravity opus 45 dan seterusnya untuk "
+        "membuat sebuah workflow AI yang membuat kalian enak ngoding. Eh gak ngoding."
+    )
+    teksMicEchoNyata = (
+        "Ada AI lagi yang kalian pakai baru-baru ini yang lagi rame dibikin "
+        "tutorialnya oleh siapapun di luar sana bagaimana cara membuat sebuah "
+        "produk dengan full AI, RT Graffiti, Focus 45, dan seterusnya."
+    )
+    assert adalahEchoSpeakerKeMic(teksMicEchoNyata, teksLoopbackNyata) is True
+
+    # echo identik minimal 4 kata wajib terdeteksi
+    assert (
+        adalahEchoSpeakerKeMic(
+            "Bagaimana cara membuat sebuah produk",
+            "Ini menjelaskan bagaimana cara membuat sebuah produk web",
+        )
+        is True
+    )
+
+    # balasan singkat <4 kata dan tanggapan asli pengguna tidak boleh dianggap echo
+    assert adalahEchoSpeakerKeMic("Iya, sudah jelas, Kak.", teksLoopbackNyata) is False
+    assert adalahEchoSpeakerKeMic("Terima kasih, Kak.", teksLoopbackNyata) is False
+    assert (
+        adalahEchoSpeakerKeMic(
+            "Semuanya sudah commit, Kak. Kita baginya per view.",
+            "Itu semuanya komit ya? Komit kan itu?",
+        )
+        is False
+    )
+    assert (
+        adalahEchoSpeakerKeMic(
+            "Saya mengerjakan Dockerfile dan docker compose untuk tiga container aplikasi.",
+            teksLoopbackNyata,
+        )
+        is False
+    )

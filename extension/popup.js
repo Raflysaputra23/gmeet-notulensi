@@ -4,6 +4,11 @@ const statePopup = {
   statusTerakhir: "OFFLINE",
   durasiAktifDetik: 0,
   sedangProsesAksi: false,
+  modeMicTerakhir: "",
+  micAktifTerakhir: false,
+  sedangUbahMic: false,
+  timerPesanMic: null,
+  timerSinkronMic: null,
   intervalTimer: null,
   intervalSinkron: null,
 };
@@ -98,6 +103,65 @@ function perbaruiLabelTombol(tombol, teks) {
   }
 }
 
+function tampilkanPesanMic(teks, tipe = "", autoTutupMs = 0) {
+  if (statePopup.timerPesanMic) {
+    clearTimeout(statePopup.timerPesanMic);
+    statePopup.timerPesanMic = null;
+  }
+  const elPesan = document.getElementById("pesanMic");
+  if (!elPesan) return;
+  if (!teks) {
+    elPesan.textContent = "";
+    elPesan.className = "pesan-aksi tersembunyi";
+    return;
+  }
+  elPesan.textContent = teks;
+  elPesan.className = tipe ? `pesan-aksi ${tipe}` : "pesan-aksi";
+  if (autoTutupMs > 0) {
+    statePopup.timerPesanMic = setTimeout(() => {
+      statePopup.timerPesanMic = null;
+      const elSaatIni = document.getElementById("pesanMic");
+      if (elSaatIni) {
+        elSaatIni.textContent = "";
+        elSaatIni.className = "pesan-aksi tersembunyi";
+      }
+    }, autoTutupMs);
+  }
+}
+
+function terapkanModeMicKeUi(modeMic, micAktif, statusSesi) {
+  const modeValid = ["auto_gmeet", "on", "off"].includes(modeMic) ? modeMic : "";
+  statePopup.modeMicTerakhir = modeValid;
+  statePopup.micAktifTerakhir = Boolean(micAktif);
+
+  document.querySelectorAll(".btn-mic-mode").forEach((btn) => {
+    const terpilih = Boolean(modeValid) && btn.dataset.modeMic === modeValid;
+    btn.classList.toggle("aktif", terpilih);
+    btn.classList.toggle("mode-off", terpilih && modeValid === "off");
+    btn.setAttribute("aria-checked", terpilih ? "true" : "false");
+  });
+
+  const teksStatusMic = document.getElementById("teksStatusMic");
+  if (!teksStatusMic) return;
+
+  if (statusSesi === "OFFLINE" || !modeValid) {
+    teksStatusMic.textContent = "Tidak terhubung";
+    teksStatusMic.className = "status-mic-teks";
+  } else if (modeValid === "on") {
+    teksStatusMic.textContent = "Selalu Aktif";
+    teksStatusMic.className = "status-mic-teks aktif";
+  } else if (modeValid === "off") {
+    teksStatusMic.textContent = "Mati";
+    teksStatusMic.className = "status-mic-teks mati";
+  } else if (statusSesi === "RECORDING") {
+    teksStatusMic.textContent = micAktif ? "Otomatis (Aktif)" : "Otomatis (Mati)";
+    teksStatusMic.className = micAktif ? "status-mic-teks aktif" : "status-mic-teks mati";
+  } else {
+    teksStatusMic.textContent = "Otomatis GMeet";
+    teksStatusMic.className = "status-mic-teks";
+  }
+}
+
 function sinkronkanStateTombol() {
   const btnMulai = document.getElementById("btnMulaiManual");
   const btnStop = document.getElementById("btnStopRekam");
@@ -107,6 +171,9 @@ function sinkronkanStateTombol() {
   if (btnStop) {
     btnStop.disabled = statePopup.sedangProsesAksi || statePopup.statusTerakhir !== "RECORDING";
   }
+  document.querySelectorAll(".btn-mic-mode").forEach((btn) => {
+    btn.disabled = statePopup.sedangUbahMic || statePopup.statusTerakhir === "OFFLINE";
+  });
 }
 
 function terapkanStatusKeUi(data) {
@@ -120,6 +187,11 @@ function terapkanStatusKeUi(data) {
   const status = (data && data.status) || "IDLE";
   statePopup.statusTerakhir = status;
   statePopup.durasiAktifDetik = Math.max(0, Number(data && data.durasiDetik) || 0);
+  terapkanModeMicKeUi(
+    data && data.modeMic,
+    Boolean(data && data.audio && data.audio.micAktif),
+    status
+  );
 
   sinkronkanBadgePopup(status);
   if (statusSebelum === "FINALIZING" && status === "IDLE") {
@@ -175,7 +247,61 @@ function terapkanOfflineKeUi() {
   grupJudul.classList.add("tersembunyi");
   btnStop.classList.add("tersembunyi");
   btnMulai.classList.remove("tersembunyi");
+  terapkanModeMicKeUi("", false, "OFFLINE");
+  tampilkanPesanMic("");
   sinkronkanStateTombol();
+}
+
+async function ubahModeMicPopup(modeBaru) {
+  if (!["auto_gmeet", "on", "off"].includes(modeBaru)) {
+    return;
+  }
+  if (
+    statePopup.sedangUbahMic ||
+    statePopup.statusTerakhir === "OFFLINE" ||
+    modeBaru === statePopup.modeMicTerakhir
+  ) {
+    return;
+  }
+
+  statePopup.sedangUbahMic = true;
+  sinkronkanStateTombol();
+  tampilkanPesanMic("");
+
+  const labelPesan = {
+    auto_gmeet: "Mode mic: Otomatis ikuti Google Meet.",
+    on: "Mode mic: Selalu aktif.",
+    off: "Mode mic: Mati (fokus pemateri).",
+  };
+
+  try {
+    const snapshot = await kirimApiPopup("/api/sessions/mic-mode", {
+      method: "POST",
+      body: JSON.stringify({ modeMic: modeBaru }),
+    });
+    if (snapshot) {
+      terapkanStatusKeUi(snapshot);
+    }
+    tampilkanPesanMic(labelPesan[modeBaru], "sukses", 3000);
+    // tunggu sejenak agar status aktual mic dari loop audio sinkron setelah kembali ke auto_gmeet
+    if (modeBaru === "auto_gmeet" && statePopup.statusTerakhir === "RECORDING") {
+      if (statePopup.timerSinkronMic) {
+        clearTimeout(statePopup.timerSinkronMic);
+      }
+      statePopup.timerSinkronMic = setTimeout(() => {
+        statePopup.timerSinkronMic = null;
+        if (!statePopup.sedangUbahMic) {
+          muatStatusPopup();
+        }
+      }, 250);
+    }
+  } catch (err) {
+    tampilkanPesanMic(err.message || "Gagal mengubah mode mikrofon.", "gagal");
+    await muatStatusPopup();
+  } finally {
+    statePopup.sedangUbahMic = false;
+    sinkronkanStateTombol();
+  }
 }
 
 async function muatStatusPopup() {
@@ -265,6 +391,24 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btnMulaiManual").addEventListener("click", mulaiRekamManual);
   document.getElementById("btnStopRekam").addEventListener("click", hentikanRekamAktif);
 
+  const tombolModeMic = Array.from(document.querySelectorAll(".btn-mic-mode"));
+  tombolModeMic.forEach((btn) => {
+    btn.addEventListener("click", () => ubahModeMicPopup(btn.dataset.modeMic));
+  });
+  const grupMic = document.querySelector(".grup-mic-mode");
+  if (grupMic) {
+    grupMic.addEventListener("keydown", (ev) => {
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      const idx = tombolModeMic.indexOf(document.activeElement);
+      if (idx === -1) return;
+      ev.preventDefault();
+      const arah = ev.key === "ArrowRight" ? 1 : -1;
+      const targetBtn = tombolModeMic[(idx + arah + tombolModeMic.length) % tombolModeMic.length];
+      targetBtn.focus();
+      ubahModeMicPopup(targetBtn.dataset.modeMic);
+    });
+  }
+
   const inputJudul = document.getElementById("inputJudulManual");
   if (inputJudul) {
     inputJudul.addEventListener("keydown", (ev) => {
@@ -302,7 +446,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }, 1000);
 
   statePopup.intervalSinkron = setInterval(() => {
-    if (!statePopup.sedangProsesAksi) {
+    if (!statePopup.sedangProsesAksi && !statePopup.sedangUbahMic) {
       muatStatusPopup();
     }
   }, 4000);
@@ -314,5 +458,11 @@ window.addEventListener("beforeunload", () => {
   }
   if (statePopup.intervalSinkron) {
     clearInterval(statePopup.intervalSinkron);
+  }
+  if (statePopup.timerPesanMic) {
+    clearTimeout(statePopup.timerPesanMic);
+  }
+  if (statePopup.timerSinkronMic) {
+    clearTimeout(statePopup.timerSinkronMic);
   }
 });

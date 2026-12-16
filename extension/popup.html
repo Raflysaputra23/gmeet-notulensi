@@ -277,8 +277,94 @@
       color: var(--rekam);
     }
 
+    .ikon-kecil {
+      width: 15px;
+      height: 15px;
+    }
+
+    .kepala-mic {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .label-mic {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-judul);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--teks-utama);
+    }
+
+    .label-mic .ikon {
+      color: var(--aksen);
+    }
+
+    .status-mic-teks {
+      font-size: 11.8px;
+      font-weight: 600;
+      color: var(--teks-sekunder);
+      text-align: right;
+    }
+
+    .status-mic-teks.aktif {
+      color: var(--sukses);
+    }
+
+    .status-mic-teks.mati {
+      color: var(--rekam);
+    }
+
+    .grup-mic-mode {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+      padding: 3px;
+      border-radius: 9px;
+      background-color: var(--bg-sub);
+      border: 1px solid var(--garis-kontrol);
+    }
+
+    .btn-mic-mode {
+      min-height: 36px;
+      padding: 6px 6px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background-color: transparent;
+      color: var(--teks-utama);
+      font-family: var(--font-isi);
+      font-size: 12.2px;
+      font-weight: 600;
+      text-align: center;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+
+    .btn-mic-mode:hover:not(:disabled):not(.aktif) {
+      background-color: var(--bg-kartu);
+    }
+
+    .btn-mic-mode.aktif {
+      background-color: var(--aksen);
+      color: var(--teks-di-aksen);
+    }
+
+    .btn-mic-mode.aktif.mode-off {
+      background-color: var(--bahaya);
+      color: var(--teks-di-bahaya);
+    }
+
+    .btn-mic-mode:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
     @media (prefers-reduced-motion: reduce) {
-      .btn {
+      .btn,
+      .btn-mic-mode {
         transition: none;
       }
       .btn:active:not(:disabled) {
@@ -312,6 +398,21 @@
         <span>Hentikan Rekaman</span>
       </button>
       <p id="pesanAksi" class="pesan-aksi tersembunyi" role="status" aria-live="polite"></p>
+    </div>
+    <div class="kartu">
+      <div class="kepala-mic">
+        <span id="labelModeMic" class="label-mic">
+          <svg class="ikon ikon-kecil" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,176a48.05,48.05,0,0,0,48-48V64a48,48,0,0,0-96,0v64A48.05,48.05,0,0,0,128,176ZM96,64a32,32,0,0,1,64,0v64a32,32,0,0,1-64,0Zm40,143.6V240a8,8,0,0,1-16,0V207.6A80.11,80.11,0,0,1,48,128a8,8,0,0,1,16,0,64,64,0,0,0,128,0,8,8,0,0,1,16,0A80.11,80.11,0,0,1,136,207.6Z"/></svg>
+          <span>Mikrofon</span>
+        </span>
+        <span id="teksStatusMic" class="status-mic-teks">Memeriksa...</span>
+      </div>
+      <div class="grup-mic-mode" role="radiogroup" aria-labelledby="labelModeMic">
+        <button type="button" class="btn-mic-mode" data-mode-mic="auto_gmeet" role="radio" aria-checked="false" disabled>Otomatis</button>
+        <button type="button" class="btn-mic-mode" data-mode-mic="on" role="radio" aria-checked="false" disabled>Aktif</button>
+        <button type="button" class="btn-mic-mode" data-mode-mic="off" role="radio" aria-checked="false" disabled>Mati</button>
+      </div>
+      <p id="pesanMic" class="pesan-aksi tersembunyi" role="status" aria-live="polite"></p>
     </div>
     <div class="kartu">
       <label class="opsi" for="chkAutoCC">

@@ -581,13 +581,17 @@ select {
 
 .meter-fill {
   height: 100%;
-  width: 0%;
-  background-color: var(--aksen);
-  transition: width 150ms linear;
-}
-
-.meter-mic {
-  background-color: var(--peringatan);
+  width: 100%;
+  background: linear-gradient(
+    90deg,
+    #16A34A 0%,
+    #22C55E 58%,
+    #EAB308 78%,
+    #F97316 90%,
+    #EF4444 100%
+  );
+  clip-path: inset(0 100% 0 0);
+  will-change: clip-path;
 }
 
 .banner-peringatan {

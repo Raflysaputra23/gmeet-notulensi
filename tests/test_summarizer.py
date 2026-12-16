@@ -400,10 +400,10 @@ async def test_buat_catchup_instan_panjang_dan_item_dict(dbUji, configUji, tmp_p
         perangkum = PerangkumNotulen(dbUji, klien, lambda: configUji, tmp_path / "notes")
         res = await perangkum.buatCatchupInstan("sesi-catchup-padat", menit=15)
 
-    assert len(panggilan) == 4
-    assert all("generativelanguage.googleapis.com" in p["url"] for p in panggilan[:3])
-    assert "api.groq.com" in panggilan[3]["url"]
-    assert len(panggilan[3]["body"]["messages"][-1]["content"]) <= 23000
+    assert len(panggilan) == 5
+    assert all("generativelanguage.googleapis.com" in p["url"] for p in panggilan[:4])
+    assert "api.groq.com" in panggilan[4]["url"]
+    assert len(panggilan[4]["body"]["messages"][-1]["content"]) <= 23000
     assert res["ok"] is True
     assert res["poinUtama"] == ["Revisi UI difinalkan sebelum Senin."]
     assert len(res["infoPenting"]) == 1
@@ -441,7 +441,7 @@ def _rangkumanJsonContoh(judul: str = "Ringkasan Berhasil") -> str:
 
 @pytest.mark.asyncio
 async def test_fallback_multimodel_gemini_503_400_dan_timeout(configUji):
-    # skenario 1: model utama 503 -> langsung pindah ke gemini-2.5-flash dan sukses
+    # skenario 1: model utama 503 -> langsung pindah ke gemini-4-hydrogen dan sukses
     url503: list[str] = []
     progres503: list[dict] = []
 
@@ -449,16 +449,16 @@ async def test_fallback_multimodel_gemini_503_400_dan_timeout(configUji):
         url503.append(str(request.url))
         if "gemini-3.8-flash" in str(request.url):
             return httpx.Response(503, json={"error": "overloaded"})
-        return _payloadGeminiSukses("OK dari 2.5 flash")
+        return _payloadGeminiSukses("OK dari 4 hydrogen")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler503)) as hc:
         klien = KlienAI(lambda: configUji, httpClient=hc)
         hasil = await klien.panggilGemini(
             "sys", "usr", jsonMode=True, onProgres=progres503.append
         )
-    assert hasil == "OK dari 2.5 flash"
+    assert hasil == "OK dari 4 hydrogen"
     assert len(url503) == 2
-    assert "gemini-2.5-flash" in url503[1]
+    assert "gemini-4-hydrogen" in url503[1]
     assert any(p.get("tahap") == "fallback" for p in progres503)
 
     # skenario 2: 400 di mode JSON -> retry 1x tanpa responseMimeType dan sukses
@@ -569,8 +569,8 @@ async def test_retry_final_dua_putaran_dan_progres_realtime(dbUji, configUji, tm
         url = str(request.url)
         if "generativelanguage.googleapis.com" in url:
             state["gemini"] += 1
-            # putaran 1 (3 kandidat Gemini) seluruhnya 503; putaran 2 kandidat pertama langsung 200
-            if state["gemini"] <= 3:
+            # putaran 1 (4 kandidat Gemini) seluruhnya 503; putaran 2 kandidat pertama langsung 200
+            if state["gemini"] <= 4:
                 return httpx.Response(503, json={"error": "overload"})
             return _payloadGeminiSukses(_rangkumanJsonContoh("Sukses di percobaan kedua"))
         # putaran 1 Groq map-reduce seluruh model mengembalikan 500

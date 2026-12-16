@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import logging
+import math
 import subprocess
 import sys
 import threading
@@ -11,6 +13,8 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 from backend.audio_endpoints import (
     InfoPerangkatAudio,
@@ -31,6 +35,36 @@ def hitungRms(pcmFloat32: np.ndarray) -> float:
     if pcmFloat32.size == 0:
         return 0.0
     return float(np.sqrt(np.mean(np.square(pcmFloat32.astype(np.float64)))))
+
+
+def rmsKeLevelMeter(rms: float) -> float:
+    # konversi skala linear ke skala logaritmik dB (-55 dB s.d. -3 dB) ala OBS
+    if rms <= 1e-6:
+        return 0.0
+    db = 20.0 * math.log10(rms)
+    return max(0.0, min(1.0, (db + 55.0) / 52.0))
+
+
+def adaAktivitasSuara(
+    pcmFloat32: np.ndarray,
+    ambangHening: float = 0.0025,
+    sampleRate: int = SAMPLE_RATE_TARGET,
+) -> bool:
+    if pcmFloat32.size == 0:
+        return False
+
+    ukuranFrame = max(1, int(round(sampleRate * 0.05)))
+    jumlahFrame = pcmFloat32.size // ukuranFrame
+    if jumlahFrame < 2:
+        return hitungRms(pcmFloat32) >= ambangHening
+
+    potongan = pcmFloat32[: jumlahFrame * ukuranFrame].reshape(jumlahFrame, ukuranFrame)
+    frameRms = np.sqrt(np.mean(np.square(potongan.astype(np.float64)), axis=1))
+    lantaiNoise = float(np.percentile(frameRms, 20))
+    ambangAdaptif = max(ambangHening * 1.2, lantaiNoise * 2.0)
+    # butuh minimal beberapa frame aktif di atas noise floor agar ucapan pendek tetap lolos dan desis kipas tersaring
+    frameAktif = int(np.sum((frameRms >= 0.012) | (frameRms >= ambangAdaptif)))
+    return frameAktif >= min(4, jumlahFrame)
 
 
 def resampleKe16kMono(
@@ -156,12 +190,12 @@ class _StreamAktif:
         rms = hitungRms(pcm)
         with self.lock:
             self.ring.append(pcm)
-            self.levelTerkini = min(1.0, rms * 10.0)
+            self.levelTerkini = rmsKeLevelMeter(rms)
             self.terakhirFrameTime = time.monotonic()
 
     def ambilLevelTerkini(self) -> float:
         with self.lock:
-            if time.monotonic() - self.terakhirFrameTime > 1.2:
+            if time.monotonic() - self.terakhirFrameTime > 0.35:
                 self.levelTerkini = 0.0
             return self.levelTerkini
 
@@ -234,6 +268,11 @@ class PerekamAudio:
         self._mulaiChunkMicMs = 0
         self._urutanLoopback = 0
         self._urutanMic = 0
+        self._perluFlushMic = False
+        self._punyaMulaiChunkMic = False
+        self._punyaMulaiChunkLoopback = False
+        self._terakhirFrameLoopbackMs = -1
+        self._kunciStatusAudioTerakhir: tuple[Any, ...] | None = None
 
     def micSedangAktif(self) -> bool:
         with self._lock:
@@ -246,11 +285,23 @@ class PerekamAudio:
     def aturModeMic(self, modeMic: str) -> None:
         with self._lock:
             if modeMic in ("auto_gmeet", "on", "off"):
+                aktifSebelum = self.micSedangAktif()
                 self._modeMic = modeMic
+                aktifSesudah = self.micSedangAktif()
+                if aktifSebelum and not aktifSesudah:
+                    self._perluFlushMic = True
 
     def aturStatusMicGmeet(self, micMuted: bool) -> None:
         with self._lock:
-            self._micMutedGmeet = bool(micMuted)
+            aktifSebelum = self.micSedangAktif()
+            baruMuted = bool(micMuted)
+            berubah = baruMuted != self._micMutedGmeet
+            self._micMutedGmeet = baruMuted
+            aktifSesudah = self.micSedangAktif()
+            if aktifSebelum and not aktifSesudah:
+                self._perluFlushMic = True
+        if berubah:
+            logger.info("Status mic GMeet berubah: %s", "muted" if baruMuted else "aktif")
 
     def _buatPyAudio(self) -> Any:
         if self._pyaudioFactory is not None:
@@ -291,7 +342,8 @@ class PerekamAudio:
             if hasattr(stream, "start_stream"):
                 stream.start_stream()
             return aktif
-        except Exception:
+        except Exception as exc:
+            logger.warning("Gagal membuka stream %s (%s): %s", sumber, perangkat.nama, exc)
             return None
 
     def _pasangPerangkatAudio(self, reinitPyAudio: bool = False) -> None:
@@ -327,6 +379,14 @@ class PerekamAudio:
         )
         if targetMic is not None:
             self._micStream = self._bukaStreamCallback(targetMic, "mic")
+            if self._micStream is None:
+                logger.warning("Perangkat mic %s terdeteksi tetapi gagal dibuka.", targetMic.nama)
+
+        logger.info(
+            "Perangkat audio aktif -> loopback=%s, mic=%s",
+            [st.perangkat.nama for st in self._loopbackStreams],
+            self._micStream.perangkat.nama if self._micStream is not None else None,
+        )
 
     def _periksaPerubahanPerangkat(self) -> None:
         endpointsBaru = self._endpointResolver()
@@ -373,19 +433,41 @@ class PerekamAudio:
             self._tarikBufferKeAkumulasi()
             self._pasangPerangkatAudio(reinitPyAudio=True)
 
-    def _tarikBufferKeAkumulasi(self) -> None:
+    def _tarikBufferKeAkumulasi(self, sekarangMs: int | None = None) -> None:
+        if sekarangMs is None:
+            sekarangMs = (
+                int((time.monotonic() - self._mulaiSesiTime) * 1000)
+                if self._mulaiSesiTime > 0
+                else 0
+            )
         if self._loopbackStreams:
             daftarBuf = [st.ambilSemua() for st in self._loopbackStreams]
             gabung = gabungSinyalLoopback(daftarBuf, self.ambangHening)
             if gabung.size > 0:
+                if not self._akumulasiLoopback and not self._punyaMulaiChunkLoopback:
+                    durasiBufMs = int(round((gabung.size / SAMPLE_RATE_TARGET) * 1000))
+                    self._mulaiChunkLoopbackMs = max(0, sekarangMs - durasiBufMs)
+                    self._punyaMulaiChunkLoopback = True
+                self._terakhirFrameLoopbackMs = sekarangMs
                 self._akumulasiLoopback.append(gabung)
 
         if self._micStream is not None:
             bufMic = self._micStream.ambilSemua()
-            if bufMic.size > 0 and self.micSedangAktif():
+            if bufMic.size > 0:
+                if not self._akumulasiMic and not self._punyaMulaiChunkMic:
+                    durasiBufMs = int(round((bufMic.size / SAMPLE_RATE_TARGET) * 1000))
+                    self._mulaiChunkMicMs = max(0, sekarangMs - durasiBufMs)
+                    self._punyaMulaiChunkMic = True
                 self._akumulasiMic.append(bufMic)
 
-    def _flushSumber(self, sumber: str, sekarangMs: int, paksaAkhir: bool = False) -> None:
+    def _flushSumber(
+        self,
+        sumber: str,
+        sekarangMs: int,
+        paksaAkhir: bool = False,
+        minDurasiDetik: float | None = None,
+        resetOverlap: bool = False,
+    ) -> None:
         if sumber == "loopback":
             daftar = self._akumulasiLoopback
             overlapSebelumnya = self._overlapLoopback
@@ -399,16 +481,29 @@ class PerekamAudio:
             if sumber == "loopback":
                 self._overlapLoopback = np.zeros(0, dtype=np.float32)
                 self._mulaiChunkLoopbackMs = sekarangMs
+                self._punyaMulaiChunkLoopback = False
             else:
                 self._overlapMic = np.zeros(0, dtype=np.float32)
                 self._mulaiChunkMicMs = sekarangMs
+                self._punyaMulaiChunkMic = False
             return
 
         baru = np.concatenate(daftar)
         daftar.clear()
 
+        if minDurasiDetik is not None and baru.size < int(minDurasiDetik * SAMPLE_RATE_TARGET):
+            if sumber == "mic":
+                self._overlapMic = np.zeros(0, dtype=np.float32)
+                self._mulaiChunkMicMs = sekarangMs
+                self._punyaMulaiChunkMic = False
+            return
+
         minimalAkhirSampel = int(1.5 * SAMPLE_RATE_TARGET)
         if paksaAkhir and baru.size < minimalAkhirSampel:
+            if sumber == "loopback":
+                self._punyaMulaiChunkLoopback = False
+            else:
+                self._punyaMulaiChunkMic = False
             return
 
         pcmGabung = (
@@ -423,29 +518,52 @@ class PerekamAudio:
             else baru.copy()
         )
 
-        if sumber == "loopback":
-            self._urutanLoopback += 1
-            urutan = self._urutanLoopback
-            self._overlapLoopback = overlapBerikutnya
-            self._mulaiChunkLoopbackMs = max(
-                0, sekarangMs - int(self.overlapDetik * 1000)
-            )
-        else:
-            self._urutanMic += 1
-            urutan = self._urutanMic
-            self._overlapMic = overlapBerikutnya
-            self._mulaiChunkMicMs = max(0, sekarangMs - int(self.overlapDetik * 1000))
-
-        rms = hitungRms(pcmGabung)
         statusChunk = "pending"
         pathStr = ""
-        if rms < self.ambangHening:
+        if not adaAktivitasSuara(pcmGabung, self.ambangHening):
             statusChunk = "skipped_silence"
             if sumber == "loopback":
                 self._overlapLoopback = np.zeros(0, dtype=np.float32)
+                self._punyaMulaiChunkLoopback = False
             else:
                 self._overlapMic = np.zeros(0, dtype=np.float32)
+                self._punyaMulaiChunkMic = False
+
+        if sumber == "loopback":
+            self._urutanLoopback += 1
+            urutan = self._urutanLoopback
+            loopbackMasihAktif = (not resetOverlap) and (
+                self._terakhirFrameLoopbackMs < 0
+                or (sekarangMs - self._terakhirFrameLoopbackMs) <= 2500
+            )
+            if statusChunk != "skipped_silence" and loopbackMasihAktif:
+                self._overlapLoopback = overlapBerikutnya
+                self._mulaiChunkLoopbackMs = max(
+                    0, sekarangMs - int(self.overlapDetik * 1000)
+                )
+                self._punyaMulaiChunkLoopback = True
+            else:
+                # reset penanda saat WASAPI loopback berhenti lama seperti video di-pause
+                self._overlapLoopback = np.zeros(0, dtype=np.float32)
+                self._mulaiChunkLoopbackMs = sekarangMs
+                self._punyaMulaiChunkLoopback = False
         else:
+            self._urutanMic += 1
+            urutan = self._urutanMic
+            if minDurasiDetik is not None:
+                # reset penanda mic setelah flush transisi unmute -> mute
+                self._overlapMic = np.zeros(0, dtype=np.float32)
+                self._mulaiChunkMicMs = sekarangMs
+                self._punyaMulaiChunkMic = False
+            elif statusChunk != "skipped_silence":
+                self._overlapMic = overlapBerikutnya
+                self._mulaiChunkMicMs = max(0, sekarangMs - int(self.overlapDetik * 1000))
+                self._punyaMulaiChunkMic = self.micSedangAktif()
+            else:
+                self._mulaiChunkMicMs = sekarangMs
+                self._punyaMulaiChunkMic = False
+
+        if statusChunk != "skipped_silence":
             if sumber == "loopback":
                 self._sudahAdaSuaraLoopback = True
             namaFile = f"{sumber}_{urutan:04d}.mp3"
@@ -469,23 +587,39 @@ class PerekamAudio:
                 }
             )
 
-    def _kirimStatusAudio(self, sekarangMs: int) -> None:
+    def _kirimStatusAudio(self, sekarangMs: int, paksa: bool = False) -> None:
         if self._onStatusAudio is None:
             return
-        levelLoopback = max(
-            (st.ambilLevelTerkini() for st in self._loopbackStreams), default=0.0
+        levelLoopback = round(
+            max((st.ambilLevelTerkini() for st in self._loopbackStreams), default=0.0), 3
         )
-        levelMic = self._micStream.ambilLevelTerkini() if self._micStream else 0.0
+        levelMic = round(
+            self._micStream.ambilLevelTerkini()
+            if (self._micStream and self.micSedangAktif())
+            else 0.0,
+            3,
+        )
         perangkatAktif = [st.perangkat.nama for st in self._loopbackStreams]
+        micAktif = self.micSedangAktif()
         peringatanHening = (
             sekarangMs >= 90_000 and not self._sudahAdaSuaraLoopback
         )
+        kunci = (
+            levelLoopback,
+            levelMic,
+            tuple(perangkatAktif),
+            micAktif,
+            peringatanHening,
+        )
+        if not paksa and kunci == self._kunciStatusAudioTerakhir:
+            return
+        self._kunciStatusAudioTerakhir = kunci
         self._onStatusAudio(
             {
-                "levelLoopback": round(levelLoopback, 3),
-                "levelMic": round(levelMic, 3),
+                "levelLoopback": levelLoopback,
+                "levelMic": levelMic,
                 "perangkatAktif": perangkatAktif,
-                "micAktif": self.micSedangAktif(),
+                "micAktif": micAktif,
                 "peringatanHening": peringatanHening,
             }
         )
@@ -523,6 +657,11 @@ class PerekamAudio:
             self._mulaiChunkMicMs = 0
             self._urutanLoopback = 0
             self._urutanMic = 0
+            self._perluFlushMic = False
+            self._punyaMulaiChunkMic = False
+            self._punyaMulaiChunkLoopback = False
+            self._terakhirFrameLoopbackMs = -1
+            self._kunciStatusAudioTerakhir = None
 
             self._pyaudio = self._buatPyAudio()
             self._pasangPerangkatAudio()
@@ -533,19 +672,54 @@ class PerekamAudio:
             self._thread.start()
 
     def _loopRekam(self) -> None:
+        terakhirTarik = time.monotonic()
         terakhirChunk = time.monotonic()
         terakhirWatchdog = time.monotonic()
-        terakhirStatus = 0.0
+        terakhirStatusPaksa = 0.0
 
         while self._sedangBerjalan:
-            time.sleep(0.25)
+            time.sleep(0.07)
             sekarang = time.monotonic()
             sekarangMs = int((sekarang - self._mulaiSesiTime) * 1000)
 
-            try:
-                self._tarikBufferKeAkumulasi()
-            except Exception:
-                traceback.print_exc()
+            # pertahankan ritme tarik buffer 0.25 detik agar alur rekaman dan timestamp tidak berubah
+            if sekarang - terakhirTarik >= 0.25:
+                terakhirTarik = sekarang
+                try:
+                    self._tarikBufferKeAkumulasi(sekarangMs)
+                except Exception:
+                    traceback.print_exc()
+
+            with self._lock:
+                perluFlushMic = self._perluFlushMic
+                self._perluFlushMic = False
+            if perluFlushMic:
+                # tarik sisa ring sebelum flush agar akhir ucapan mic tidak terpotong atau tertinggal
+                terakhirTarik = sekarang
+                try:
+                    self._tarikBufferKeAkumulasi(sekarangMs)
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    self._flushSumber("mic", sekarangMs, paksaAkhir=False, minDurasiDetik=0.8)
+                except Exception:
+                    traceback.print_exc()
+
+            # flush akumulasi loopback bila WASAPI berhenti mengirim frame >= 10 detik akibat audio di-pause
+            if (
+                self._akumulasiLoopback
+                and self._terakhirFrameLoopbackMs >= 0
+                and (sekarangMs - self._terakhirFrameLoopbackMs) >= 10_000
+            ):
+                try:
+                    self._flushSumber(
+                        "loopback",
+                        self._terakhirFrameLoopbackMs,
+                        paksaAkhir=False,
+                        resetOverlap=True,
+                    )
+                except Exception:
+                    traceback.print_exc()
 
             if sekarang - terakhirWatchdog >= 2.0:
                 terakhirWatchdog = sekarang
@@ -554,15 +728,21 @@ class PerekamAudio:
                 except Exception:
                     traceback.print_exc()
 
-            if sekarang - terakhirStatus >= 1.0:
-                terakhirStatus = sekarang
-                try:
-                    self._kirimStatusAudio(sekarangMs)
-                except Exception:
-                    pass
+            paksaStatus = sekarang - terakhirStatusPaksa >= 1.0
+            try:
+                self._kirimStatusAudio(sekarangMs, paksa=paksaStatus)
+                if paksaStatus:
+                    terakhirStatusPaksa = sekarang
+            except Exception:
+                pass
 
             if sekarang - terakhirChunk >= self.durasiChunkDetik:
                 terakhirChunk = sekarang
+                terakhirTarik = sekarang
+                try:
+                    self._tarikBufferKeAkumulasi(sekarangMs)
+                except Exception:
+                    traceback.print_exc()
                 try:
                     self._flushSumber("loopback", sekarangMs, paksaAkhir=False)
                 except Exception:
@@ -586,7 +766,7 @@ class PerekamAudio:
         sekarangMs = int((time.monotonic() - self._mulaiSesiTime) * 1000)
         try:
             try:
-                self._tarikBufferKeAkumulasi()
+                self._tarikBufferKeAkumulasi(sekarangMs)
             except Exception:
                 traceback.print_exc()
             try:

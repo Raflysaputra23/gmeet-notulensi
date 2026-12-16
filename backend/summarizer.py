@@ -328,8 +328,10 @@ class PerangkumNotulen:
 
         systemPrompt = (
             "Anda adalah notulis akademik & meeting profesional berbahasa Indonesia. "
-            "Tugas Anda membuat ringkasan live catch-up singkat, padat, dan akurat hanya dari transkrip yang diberikan. "
-            "JANGAN mengarang fakta atau istilah yang tidak ada di transkrip. "
+            "Tugas Anda membuat ringkasan live catch-up singkat, padat, runtut, akurat, dan mudah dipahami hanya dari transkrip yang diberikan. "
+            "Transkrip berasal dari Speech-to-Text campuran Indonesia-Inggris; jika ada salah eja fonetik pada istilah teknis, perintah, atau nama produk yang jelas dari konteksnya, langsung tuliskan istilah yang benar secara bersih tanpa mengutip typo transkripnya, dan jangan menebak bila konteks meragukan. "
+            "Abaikan filler lisan, potongan suara rusak yang tidak bermakna, serta pengulangan/pantulan duplikat. "
+            "ATURAN KETAT: JANGAN mengarang atau menambah fakta, penjelasan dari pengetahuan luar AI, angka, atau tugas yang tidak dibahas di transkrip. "
             "Pertahankan istilah teknis bahasa Inggris apa adanya dan sertakan nama pembicara jika ada diskusi atau tugas. "
             "Keluarkan HANYA objek JSON valid dengan format persis: "
             '{"rentangWaktu": "MM:SS - MM:SS", "topik": "judul singkat topik", '
@@ -475,7 +477,9 @@ class PerangkumNotulen:
                 },
             )
             teksBagian = await self._panggilGroqDenganRetry(
-                "Rangkum bagian transkrip ini secara lengkap dalam bahasa Indonesia: "
+                "Rangkum bagian transkrip ini secara lengkap, runtut, dan mudah dipahami dalam bahasa Indonesia: "
+                "luruskan salah eja fonetik Speech-to-Text pada istilah teknis atau nama produk yang jelas sesuai konteksnya tanpa mengutip typo mentah, "
+                "abaikan filler atau potongan suara rusak yang tidak bermakna, JANGAN menambah fakta atau pengetahuan luar di luar pembahasan, "
                 "pertahankan timestamp [MM:SS], semua detail materi, istilah teknis, "
                 "nama pembicara diskusi (penanya dan penjawab), serta bedakan pekerjaan yang sudah selesai dengan tugas/deadline baru.",
                 f"Judul: {judul}\nBagian {idx}/{len(potongan)}:\n{isi}",
@@ -502,10 +506,14 @@ class PerangkumNotulen:
     def _systemPromptFinal(self) -> str:
         return (
             "Anda adalah notulis ahli berbahasa Indonesia yang sangat teliti. "
-            "Buat rangkuman final yang RAPI, LENGKAP, TERSTRUKTUR, dan MUDAH DIPAHAMI "
+            "Buat rangkuman final yang RAPI, LENGKAP, TERSTRUKTUR, AKURAT, dan MUDAH DIPAHAMI "
             "agar pengguna yang sempat meninggalkan layar sebentar tidak ketinggalan satu pun materi, istilah penting, diskusi, ataupun tugas/deadline. "
-            "ATURAN KETAT: Gunakan HANYA fakta yang tertulis di transkrip. JANGAN mengarang fakta, angka, atau deadline. "
-            "Jika ada sesi tanya jawab atau diskusi antar peserta, WAJIB sertakan nama pembicaranya sesuai label pada transkrip. "
+            "ATURAN KETAT: "
+            "1) Transkrip berasal dari Speech-to-Text campuran Indonesia-Inggris; jika ada salah eja fonetik pada istilah teknis, perintah, atau nama alat/produk yang jelas dari konteksnya, langsung tuliskan bentuk istilah yang benar secara bersih tanpa perlu mengutip typo transkripnya. Jika konteks tidak jelas atau meragukan, jangan menebak-nebak. "
+            "2) Abaikan filler lisan, potongan kata rusak yang tidak bermakna, serta sisa pengulangan atau pantulan duplikat agar tidak masuk sebagai poin materi atau tugas palsu. "
+            "3) Gunakan HANYA fakta yang benar-benar dibahas di transkrip. DILARANG KERAS mengarang atau menambahkan informasi, penjelasan dari pengetahuan luar AI, angka, jadwal, atau tugas/deadline yang tidak dibahas. "
+            "4) Rapikan bahasa lisan yang terpotong-potong menjadi uraian bahasa Indonesia yang runtut, jelas, dan langsung pada inti agar mudah dipahami tanpa keluar dari konteks pembahasan. "
+            "5) Jika ada sesi tanya jawab atau diskusi antar peserta, WAJIB sertakan nama pembicaranya sesuai label pada transkrip. "
             "Keluarkan HANYA objek JSON valid dengan struktur:\n"
             "{\n"
             '  "ringkasanSingkat": "Paragraf ringkas 3-5 kalimat gambaran menyeluruh",\n'
@@ -823,8 +831,9 @@ class PerangkumNotulen:
 
         systemPrompt = (
             "Anda adalah asisten notulen berbahasa Indonesia yang akurat dan jujur. "
-            "Jawab pertanyaan pengguna HANYA berdasarkan transkrip rapat/kuliah yang diberikan. "
-            "JANGAN mengarang fakta, angka, atau jadwal yang tidak tertulis di transkrip. "
+            "Pahami bahwa transkrip berasal dari Speech-to-Text sehingga istilah teknis atau nama produk bisa sedikit salah eja secara fonetik, lalu jawab dengan istilah yang benar sesuai konteks transkrip tanpa mengutip typo mentah. "
+            "Jawab pertanyaan pengguna HANYA berdasarkan transkrip rapat/kuliah yang diberikan dengan bahasa yang jelas dan mudah dipahami tanpa keluar dari konteks pembahasan. "
+            "DILARANG KERAS mengarang fakta, menambah penjelasan dari pengetahuan luar AI, angka, atau jadwal yang tidak tertulis di transkrip. "
             "Jika pertanyaan tidak dibahas di transkrip, nyatakan dengan jelas bahwa topik tersebut tidak ada dalam transkrip. "
             "Sertakan rujukan waktu [MM:SS] dan nama pembicara yang relevan bila ada. "
             "Keluarkan HANYA objek JSON valid dengan format persis: "
@@ -919,8 +928,10 @@ class PerangkumNotulen:
         systemPrompt = (
             "Anda adalah notulis live meeting berbahasa Indonesia. "
             "Pengguna baru saja meninggalkan layar sebentar dan ingin langsung paham apa yang dibahas barusan. "
-            "Buat ringkasan instan yang padat, runtut, dan akurat HANYA dari potongan transkrip berikut. "
-            "JANGAN mengarang fakta atau tugas. Sertakan nama pembicara bila relevan. "
+            "Transkrip berasal dari Speech-to-Text sehingga jika ada salah eja fonetik istilah teknis atau nama produk yang jelas dari konteks, tuliskan istilah yang benar secara bersih tanpa mengutip typo mentahnya, dan jangan menebak bila ragu. "
+            "Abaikan filler lisan atau potongan suara rusak yang tidak bermakna. "
+            "Buat ringkasan instan yang padat, runtut, mudah dipahami, dan akurat HANYA dari potongan transkrip berikut tanpa keluar dari konteks pembahasan. "
+            "DILARANG KERAS mengarang fakta, menambah pengetahuan luar AI, atau membuat tugas palsu. Sertakan nama pembicara bila relevan. "
             "Keluarkan HANYA objek JSON valid dengan format persis: "
             '{"topik": "judul singkat pembahasan", '
             '"ringkasanSingkat": "1-2 kalimat inti yang terjadi barusan", '

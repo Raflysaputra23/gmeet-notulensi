@@ -37,12 +37,15 @@ class PayloadMeetStart(BaseModel):
     judul: str = ""
     meetUrl: str = ""
     peserta: list[str] = Field(default_factory=list)
+    micMuted: bool | None = None
+    micTerdeteksi: bool | None = None
 
 
 class PayloadMeetHeartbeat(BaseModel):
     meetingCode: str
     judul: str = ""
     micMuted: bool = True
+    micTerdeteksi: bool | None = None
     peserta: list[str] = Field(default_factory=list)
     speakerEvents: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -148,6 +151,7 @@ def buatApp(
         klienAI=klienAI,
         ambilConfig=ambilConfig,
         onTranskripBaru=manajer.prosesTranskripBaru,
+        onTranskripDihapus=manajer.prosesTranskripDihapus,
     )
 
     @asynccontextmanager
@@ -265,6 +269,8 @@ def buatApp(
             judul=payload.judul,
             meetUrl=payload.meetUrl,
             peserta=payload.peserta,
+            micMuted=payload.micMuted,
+            micTerdeteksi=payload.micTerdeteksi,
         )
 
     @app.post("/api/meet/heartbeat")
@@ -273,6 +279,7 @@ def buatApp(
             meetingCode=payload.meetingCode,
             judul=payload.judul,
             micMuted=payload.micMuted,
+            micTerdeteksi=payload.micTerdeteksi,
             peserta=payload.peserta,
             speakerEvents=payload.speakerEvents,
         )

@@ -405,22 +405,78 @@ class DatabaseNotulen:
             return [dict(item) for item in baris]
 
     def ambilTeksTerakhirChunkSebelum(
-        self, sessionId: str, sumberAudio: str, batasMulaiMs: int
+        self,
+        sessionId: str,
+        sumberAudio: str,
+        batasMulaiMs: int,
+        maksJarakMs: int | None = None,
     ) -> str:
         with self._lock:
-            baris = self._conn.execute(
-                """
-                SELECT teks FROM transcript_segments
-                WHERE session_id = ? AND sumber_audio = ? AND mulai_ms < ?
-                ORDER BY mulai_ms DESC, id DESC
-                LIMIT 3
-                """,
-                (sessionId, sumberAudio, batasMulaiMs),
-            ).fetchall()
+            if maksJarakMs is not None:
+                # ukur dari selesai_ms agar segmen panjang yang baru berakhir tetap tercakup
+                batasMinimalSelesaiMs = batasMulaiMs - int(maksJarakMs)
+                baris = self._conn.execute(
+                    """
+                    SELECT teks FROM transcript_segments
+                    WHERE session_id = ? AND sumber_audio = ?
+                      AND mulai_ms < ? AND selesai_ms >= ?
+                    ORDER BY mulai_ms DESC, id DESC
+                    LIMIT 3
+                    """,
+                    (sessionId, sumberAudio, batasMulaiMs, batasMinimalSelesaiMs),
+                ).fetchall()
+            else:
+                baris = self._conn.execute(
+                    """
+                    SELECT teks FROM transcript_segments
+                    WHERE session_id = ? AND sumber_audio = ? AND mulai_ms < ?
+                    ORDER BY mulai_ms DESC, id DESC
+                    LIMIT 3
+                    """,
+                    (sessionId, sumberAudio, batasMulaiMs),
+                ).fetchall()
             if not baris:
                 return ""
             potongan = [item["teks"] for item in reversed(baris)]
             return " ".join(potongan)[-220:]
+
+    def ambilSegmenSumberRentang(
+        self, sessionId: str, sumberAudio: str, mulaiMs: int, selesaiMs: int
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            baris = self._conn.execute(
+                """
+                SELECT * FROM transcript_segments
+                WHERE session_id = ? AND sumber_audio = ?
+                  AND mulai_ms <= ? AND selesai_ms >= ?
+                ORDER BY mulai_ms ASC, id ASC
+                """,
+                (sessionId, sumberAudio, int(selesaiMs), int(mulaiMs)),
+            ).fetchall()
+            return [dict(item) for item in baris]
+
+    def hapusSegmenTranskripByIds(
+        self, sessionId: str, segmenIds: list[int]
+    ) -> list[int]:
+        idsValid = [int(i) for i in dict.fromkeys(segmenIds) if int(i) > 0]
+        if not idsValid:
+            return []
+        tandaTanya = ", ".join("?" for _ in idsValid)
+        with self._lock:
+            baris = self._conn.execute(
+                f"SELECT id FROM transcript_segments WHERE session_id = ? AND id IN ({tandaTanya})",
+                [sessionId, *idsValid],
+            ).fetchall()
+            adaIds = [int(b["id"]) for b in baris]
+            if not adaIds:
+                return []
+            tandaTanyaHapus = ", ".join("?" for _ in adaIds)
+            self._conn.execute(
+                f"DELETE FROM transcript_segments WHERE session_id = ? AND id IN ({tandaTanyaHapus})",
+                [sessionId, *adaIds],
+            )
+            self._conn.commit()
+            return adaIds
 
     def tambahLiveSummary(
         self,

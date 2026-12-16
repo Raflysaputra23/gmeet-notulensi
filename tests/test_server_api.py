@@ -13,9 +13,12 @@ class _MockPerekamServer:
     def __init__(self):
         self.onChunk = None
         self.aktif = False
+        self.riwayatMicMuted: list[bool] = []
+        self.micMutedTerakhir: bool = True
 
     def mulai(self, sessionId, folderAudio, onChunkReady=None, **kwargs):
         self.aktif = True
+        self.micMutedTerakhir = True
         self.onChunk = onChunkReady
         Path(folderAudio).mkdir(parents=True, exist_ok=True)
         mp3 = Path(folderAudio) / "loopback_0001.mp3"
@@ -41,7 +44,8 @@ class _MockPerekamServer:
         pass
 
     def aturStatusMicGmeet(self, micMuted: bool):
-        pass
+        self.micMutedTerakhir = bool(micMuted)
+        self.riwayatMicMuted.append(bool(micMuted))
 
 
 def test_keamanan_origin_token_dan_alur_end_to_end(tmp_path: Path):
@@ -585,3 +589,54 @@ def test_regenerate_background_proteksi_hapus_antiduplikat_dan_tahan_gagal(tmp_p
         )
         assert gdocsFail.status_code == 502
         assert "Gagal terhubung" in gdocsFail.json()["detail"]
+
+
+def test_meet_start_kirim_status_mic_awal_dan_log_mic_tidak_terdeteksi(tmp_path: Path, caplog):
+    pathCfg = tmp_path / "data" / "config.json"
+    cfg = KonfigurasiApp(
+        groqApiKey="gsk_uji_9999",
+        geminiApiKey="AIza_uji_8888",
+        localToken="token_rahasia_uji",
+    )
+    simpanKonfigurasi(cfg, pathCfg)
+    mockPerekam = _MockPerekamServer()
+
+    app = buatApp(
+        pathConfig=pathCfg,
+        pathData=tmp_path / "data",
+        perekamKustom=mockPerekam,  # type: ignore[arg-type]
+        klienAIKustom=KlienAI(lambda: cfg),
+        mulaiWorker=False,
+    )
+
+    with TestClient(app) as client:
+        hdr = {"X-Local-Token": "token_rahasia_uji"}
+        with caplog.at_level("WARNING"):
+            resStart = client.post(
+                "/api/meet/start",
+                headers=hdr,
+                json={
+                    "meetingCode": "abc-defg-hij",
+                    "judul": "Presentasi",
+                    "micMuted": False,
+                    "micTerdeteksi": True,
+                },
+            )
+            assert resStart.status_code == 200
+            assert mockPerekam.micMutedTerakhir is False
+
+            resHb = client.post(
+                "/api/meet/heartbeat",
+                headers=hdr,
+                json={
+                    "meetingCode": "abc-defg-hij",
+                    "judul": "Presentasi",
+                    "micMuted": True,
+                    "micTerdeteksi": False,
+                },
+            )
+            assert resHb.status_code == 200
+            assert mockPerekam.micMutedTerakhir is True
+            assert any("tidak terdeteksi" in r.message.lower() for r in caplog.records)
+
+        client.post("/api/meet/stop", headers=hdr, json={"meetingCode": "abc-defg-hij"})
